@@ -179,3 +179,49 @@ fn rest_of_a_long_reading_can_be_converted_next() {
     press(&mut app, "<space><enter>");
     assert_eq!(app.editor().text(), "今日は".repeat(15));
 }
+
+#[test]
+fn searches_for_converted_words() {
+    let text = "雨の日。\n私の名前。\n雨の音。";
+    let mut app = app(text);
+    press(&mut app, "<esc>fame<space>");
+    // 変換中の候補はドックに、確定した語は入力欄に出る
+    assert_eq!(dock(&app, 0), "雨");
+    press(&mut app, "<enter>");
+    assert!(status(&app).starts_with("検索: 雨"));
+    assert_eq!(app.screen().editor.caret(), None);
+    press(&mut app, "<enter>");
+    assert_eq!((app.editor().cursor(), dock(&app, 0).as_str()), (0, "1/2 雨"));
+    press(&mut app, "<down>");
+    let last = text.rfind('雨').unwrap();
+    assert_eq!((app.editor().cursor(), dock(&app, 0).as_str()), (last, "2/2 雨"));
+    press(&mut app, "<down>");
+    assert_eq!(dock(&app, 0), "1/2 端から続けて 雨");
+
+    // Enter はその場に残り、Esc は探す前の場所に戻る
+    press(&mut app, "<up><enter>");
+    assert_eq!((app.editor().cursor(), dock(&app, 0).as_str()), (last, ""));
+    press(&mut app, "<home><esc>f<enter><down>");
+    assert_eq!(app.editor().cursor(), 0);
+    press(&mut app, "<esc>");
+    assert_eq!(app.editor().cursor(), last);
+    assert_eq!(app.editor().text(), text);
+    assert!(!app.editor().is_modified());
+
+    // 見ている途中で打ち始めた文字は、その場所に入る
+    press(&mut app, "<esc>f<enter>- ");
+    assert_eq!(app.editor().text(), "雨の日。\n私の名前。\n- 雨の音。");
+}
+
+#[test]
+fn search_prompt_stays_open_when_nothing_is_found() {
+    let mut app = app("本文");
+    press(&mut app, "<esc>f<enter>");
+    assert!(status(&app).starts_with("検索: "));
+    press(&mut app, "ame<enter><enter>");
+    assert_eq!(dock(&app, 0), "見つかりません: あめ");
+    assert!(status(&app).starts_with("検索: "));
+    press(&mut app, "<esc>");
+    assert!(status(&app).starts_with("test.md "));
+    assert_eq!(app.editor().text(), "本文");
+}

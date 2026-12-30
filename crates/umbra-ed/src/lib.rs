@@ -12,7 +12,7 @@ mod layout;
 mod screen;
 
 pub use buffer::GapBuffer;
-pub use editor::Editor;
+pub use editor::{Editor, Found};
 pub use layout::{Row, char_cells, wrap_paragraph};
 pub use screen::{
     CELL_WIDTH, COLS, Cell, DOCK_HEIGHT, DOCK_ROWS, EDITOR_HEIGHT, EDITOR_ROWS, Grid, Rect,
