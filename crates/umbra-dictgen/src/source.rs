@@ -1,0 +1,165 @@
+//! Mozc の `data/dictionary_oss` の読み込みと、縮める前の辞書。
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::{fs, io};
+
+use umbra_ime::{Dictionary, Word};
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Entry {
+    pub reading: String,
+    pub surface: String,
+    pub left: u16,
+    pub right: u16,
+    pub cost: i16,
+}
+
+/// 連接コスト表。`costs[right * lefts + left]`
+#[derive(Debug, Clone, Default)]
+pub struct Matrix {
+    pub lefts: usize,
+    pub costs: Vec<i16>,
+}
+
+impl Matrix {
+    pub fn get(&self, right: u16, left: u16) -> i16 {
+        self.costs[usize::from(right) * self.lefts + usize::from(left)]
+    }
+
+    pub fn rights(&self) -> usize {
+        self.costs.len() / self.lefts
+    }
+}
+
+/// 縮めていない辞書。質の上限を測る基準に使う。
+#[derive(Debug, Clone)]
+pub struct Source {
+    /// 読みの順に並ぶ。
+    pub entries: Vec<Entry>,
+    pub matrix: Matrix,
+    /// 文脈 ID ごとに、前の語にくっつく語かどうか。
+    pub functional: Vec<bool>,
+    pub unknown_id: u16,
+    pub unknown_cost: i16,
+    index: HashMap<String, (usize, usize)>,
+    longest: usize,
+}
+
+/// 辞書にない 1 文字のコスト。開発用データで選んだ値。
+const UNKNOWN_COST: i16 = 4000;
+
+impl Source {
+    pub fn new(
+        mut entries: Vec<Entry>,
+        matrix: Matrix,
+        functional: Vec<bool>,
+        unknown_id: u16,
+    ) -> Self {
+        entries.sort();
+        let mut index = HashMap::new();
+        let mut first = 0;
+        for i in 1..=entries.len() {
+            if i == entries.len() || entries[i].reading != entries[first].reading {
+                index.insert(entries[first].reading.clone(), (first, i));
+                first = i;
+            }
+        }
+        let longest = entries.iter().map(|e| e.reading.len()).max().unwrap_or(0);
+        Self { entries, matrix, functional, unknown_id, unknown_cost: UNKNOWN_COST, index, longest }
+    }
+
+    pub fn load(dir: &Path) -> io::Result<Self> {
+        let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_string());
+
+        let mut functional = Vec::new();
+        let mut unknown_id = 0;
+        for line in fs::read_to_string(dir.join("id.def"))?.lines() {
+            let (id, pos) = line.split_once(' ').ok_or_else(|| bad("id.def"))?;
+            functional.push(
+                [
+                    "助詞,",
+                    "助動詞,",
+                    "動詞,非自立",
+                    "動詞,接尾",
+                    "形容詞,接尾",
+                    "形容詞,非自立",
+                    "名詞,接尾",
+                ]
+                .iter()
+                .any(|p| pos.starts_with(p)),
+            );
+            if pos == "名詞,一般,*,*,*,*,*" {
+                unknown_id = id.parse().map_err(|_| bad("id.def"))?;
+            }
+        }
+
+        let text = fs::read_to_string(dir.join("connection_single_column.txt"))?;
+        let mut numbers = text.lines().map(|l| l.parse::<i16>().map_err(|_| bad("connection")));
+        let lefts = numbers.next().ok_or_else(|| bad("connection"))?? as usize;
+        let costs = numbers.collect::<Result<Vec<_>, _>>()?;
+        if costs.len() != lefts * lefts || functional.len() != lefts {
+            return Err(bad("connection size"));
+        }
+
+        let mut entries = Vec::new();
+        for i in 0..10 {
+            for line in fs::read_to_string(dir.join(format!("dictionary{i:02}.txt")))?.lines() {
+                let col: Vec<&str> = line.split('\t').collect();
+                // 6 列目は「もしかして」用の誤った綴り
+                let [reading, left, right, cost, surface] = col[..] else { continue };
+                if !reading.chars().all(typable) {
+                    continue;
+                }
+                entries.push(Entry {
+                    reading: reading.to_string(),
+                    surface: surface.to_string(),
+                    left: left.parse().map_err(|_| bad("left id"))?,
+                    right: right.parse().map_err(|_| bad("right id"))?,
+                    cost: cost.parse().map_err(|_| bad("cost"))?,
+                });
+            }
+        }
+        Ok(Self::new(entries, Matrix { lefts, costs }, functional, unknown_id))
+    }
+
+    pub fn words(&self, reading: &str) -> &[Entry] {
+        self.index.get(reading).map_or(&[], |&(a, b)| &self.entries[a..b])
+    }
+}
+
+/// ローマ字入力の読みに現れる文字。記号そのものを読みにした語は対象外にする。
+fn typable(c: char) -> bool {
+    matches!(c, 'ぁ'..='ゖ' | 'ー' | '、' | '。' | '・' | '「' | '」' | '！' | '？' | '〜' | '!'..='~')
+}
+
+impl Dictionary for Source {
+    fn common_prefixes<'d>(&'d self, input: &str, found: &mut dyn FnMut(usize, Word<'d>)) {
+        for (at, c) in input.char_indices() {
+            let len = at + c.len_utf8();
+            if len > self.longest {
+                break;
+            }
+            for e in self.words(&input[..len]) {
+                found(
+                    len,
+                    Word {
+                        surface: &e.surface,
+                        cost: e.cost,
+                        left_id: e.left,
+                        right_id: e.right,
+                        functional: self.functional[usize::from(e.left)],
+                    },
+                );
+            }
+        }
+    }
+
+    fn connection_cost(&self, right_id: u16, left_id: u16) -> i16 {
+        self.matrix.get(right_id, left_id)
+    }
+
+    fn unknown(&self) -> (u16, i16) {
+        (self.unknown_id, self.unknown_cost)
+    }
+}

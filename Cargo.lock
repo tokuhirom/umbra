@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "umbra-dictgen"
+version = "0.1.0"
+dependencies = [
+ "umbra-ime",
+]
+
+[[package]]
 name = "umbra-ed"
 version = "0.1.0"
 
