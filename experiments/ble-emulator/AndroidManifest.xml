@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="umbra.probe">
+  <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="35"/>
+  <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE"/>
+  <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+  <application/>
+  <instrumentation android:name=".Probe" android:targetPackage="umbra.probe"/>
+</manifest>
