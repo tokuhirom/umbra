@@ -79,8 +79,17 @@ impl<const ROWS: usize> Grid<ROWS> {
         next
     }
 
+    /// 入りきるところまで置き、次の列を返す。
     pub fn put_str(&mut self, row: usize, col: usize, text: &str, style: Style) -> usize {
-        text.chars().fold(col, |col, c| self.put(row, col, c, style))
+        let mut col = col;
+        for c in text.chars() {
+            let next = self.put(row, col, c, style);
+            if next == col {
+                break;
+            }
+            col = next;
+        }
+        col
     }
 
     pub fn set_caret(&mut self, row: usize, col: usize) {

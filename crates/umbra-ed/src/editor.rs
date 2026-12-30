@@ -6,8 +6,8 @@ use crate::buffer::GapBuffer;
 use crate::layout::{Row, char_cells, wrap_paragraph};
 use crate::screen::{COLS, EDITOR_ROWS, Grid, Style};
 
-/// Undo 履歴に残すテキスト量の上限。古いものから捨てる。
-const UNDO_BYTES: usize = 64 * 1024;
+/// Undo 履歴に残すテキスト量の既定の上限。PSRAM がなくても収まる量にしてある。
+const DEFAULT_UNDO_LIMIT: usize = 16 * 1024;
 
 /// `at` にあった `removed` を `inserted` に置き換えた記録。
 #[derive(Debug, Clone)]
@@ -32,6 +32,7 @@ pub struct Editor {
     goal_col: Option<usize>,
     undo: VecDeque<Edit>,
     undo_bytes: usize,
+    undo_limit: usize,
     redo: Vec<Edit>,
     /// 次の 1 文字入力を直前の Undo 単位にまとめてよいか。
     coalesce: bool,
@@ -47,10 +48,16 @@ impl Editor {
             goal_col: None,
             undo: VecDeque::new(),
             undo_bytes: 0,
+            undo_limit: DEFAULT_UNDO_LIMIT,
             redo: Vec::new(),
             coalesce: false,
             modified: false,
         }
+    }
+
+    /// Undo 履歴に残すテキスト量の上限 (バイト)。超えたら古いものから捨てる。
+    pub fn set_undo_limit(&mut self, bytes: usize) {
+        self.undo_limit = bytes;
     }
 
     pub fn buffer(&self) -> &GapBuffer {
@@ -121,7 +128,7 @@ impl Editor {
     fn push_undo(&mut self, edit: Edit) {
         self.undo_bytes += edit.bytes();
         self.undo.push_back(edit);
-        while self.undo_bytes > UNDO_BYTES
+        while self.undo_bytes > self.undo_limit
             && let Some(old) = self.undo.pop_front()
         {
             self.undo_bytes -= old.bytes();

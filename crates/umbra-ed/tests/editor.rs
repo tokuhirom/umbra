@@ -162,3 +162,15 @@ fn render_draws_a_grid_matching_the_text() {
     assert_eq!(row(0).trim_end(), "# 見出し");
     assert_eq!(row(1).trim_end(), "    本文");
 }
+
+#[test]
+fn undo_history_is_bounded() {
+    let mut ed = Editor::new("");
+    ed.set_undo_limit(9);
+    for text in ["一二", "三", "四五"] {
+        ed.insert(text);
+    }
+    assert!(ed.undo() && ed.undo());
+    assert!(!ed.undo());
+    assert_eq!(ed.text(), "一二");
+}
