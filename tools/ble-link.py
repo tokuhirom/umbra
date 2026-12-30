@@ -10,8 +10,10 @@ BLE は OS を通さず、Bumble (pip install bumble) が直接扱う。Linux �
 
 import argparse
 import asyncio
+import fcntl
 import pathlib
 import secrets
+import socket
 import sys
 
 from bumble.core import AdvertisingData, UUID
@@ -43,6 +45,15 @@ def own_address(state):
         # 上位 2 ビットが 11 なら、変わらないアドレスになる
         path.write_text(":".join(f"{byte:02X}" for byte in [first | 0xC0, *rest]))
     return Address(path.read_text())
+
+
+def release(transport):
+    """Linux の Bluetooth を OS から切り離す。動いたままだと、Bumble が直接使えない。"""
+    kind, _, index = transport.partition(":")
+    if kind == "hci-socket":
+        HCIDEVDOWN = 0x400448CA
+        with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI) as control:
+            fcntl.ioctl(control.fileno(), HCIDEVDOWN, int(index or 0))
 
 
 async def find(device, timeout):
@@ -81,6 +92,7 @@ async def secure(device, connection, timeout):
 
 
 async def run(args):
+    release(args.transport)
     args.state.mkdir(parents=True, exist_ok=True)
     async with await open_transport(args.transport) as (source, sink):
         config = DeviceConfiguration(

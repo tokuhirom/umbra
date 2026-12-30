@@ -6,7 +6,7 @@ PicoCalc で書いた原稿を、BLE で Android に送り、Obsidian の Vault 
 | 側 | 実装 |
 | --- | --- |
 | PicoCalc | [`umbra-sync`](../crates/umbra-sync) (Rust) |
-| Android | [`android/gate`](../android/gate) (Kotlin) |
+| Android | [`android/gate`](../android/gate) (受け取って保存する判断) と [`android/app`](../android/app) (BLE、画面) |
 | Android 側の手本 | [`umbra-gate`](../crates/umbra-gate) (Rust、手順のテストに使う) |
 
 両側の実装は、[共通のテストデータ](../testdata/sync/README.md)で同じ動きになることを確かめています。
@@ -98,7 +98,7 @@ PicoCalc                       Android
 2. パスを確かめる。空の名前、`.` で始まる名前、`\`、制御文字があれば断る。
 3. 保存する先を選ぶ。元の名前、`名前 (PicoCalc).md`、`名前 (PicoCalc 2).md` の順に調べ、送られてきた内容と
    同じか、上書きしてよい内容のファイルがあれば、そこにする。なければ、最初に空いている名前にする。
-4. 途中で止まっても元の内容か新しい内容のどちらかが残る方法で書く。
+4. 書く。途中で止まって新しい内容の途中までになったら、次に動いたときに全文で書き直す。
 5. 原稿ごとに、最後に保存した id を記録し、`Saved` を返す。
 
 `Offer` の id が 5 の記録にあれば、保存し直さずに `Saved` を返す。

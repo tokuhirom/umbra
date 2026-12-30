@@ -23,8 +23,11 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 続けて `s` を押します。ほかのソフトが同じファイルを書き換えていたら、上書きせず `memo 2.md` のような別名で保存します。
 
 最上部の右側は、入力モード、同期、電池、時計です。同期は `送--` (未設定)、`未送`、`送中`、`送済`、`送×` (失敗) で、
-電池の `+` は充電中です。シミュレータの時計は PC の時刻ですが、電池と同期はまだつながっていないので仮の値を出します。
-`--battery 9` や `--sync done` で変えられます ([ADR 0021](docs/adr/0021-status-line-meters.md))。
+電池の `+` は充電中です。シミュレータの時計は PC の時刻で、電池と同期は仮の値です。`--battery 9` や `--sync done` で
+変えられます ([ADR 0021](docs/adr/0021-status-line-meters.md))。
+
+`Esc` に続けて `y` を押すと、書いた原稿を Android のスマホに送ります。シミュレータでの使い方は
+「スマホの Obsidian に送る」にあります。
 
 何も指定しないと、辞書は 40 語ほどのモックです (実際の辞書は「変換辞書を作って質を測る」)。入っている語は
 [`mock.rs`](crates/umbra-ime/src/mock.rs) を見てください。
@@ -54,6 +57,29 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 
 `Tab`、`F1`、`F4` の割り当ては仮のものです。シミュレータでは、`F2` で変換方式、`F3` で辞書も切り替えられます
 (「変換辞書を作って質を測る」)。
+
+## スマホの Obsidian に送る
+
+PicoCalc で書いた原稿を、Android の[受信アプリ](android/app)が Obsidian の保管庫 (Vault) に保存します。Android 13 以降で
+動きます。PicoCalc 側のプログラムはまだないので、いまはシミュレータから送ります。
+
+1. アプリを入れる。[Android の CI](https://github.com/tokuhirom/umbra/actions/workflows/android.yml) の実行結果にある
+   `umbra-receiver` を展開した APK か、Android SDK のある PC で `cd android && ./gradlew :app:installDebug` を使う。
+2. 「受け取る」をオンにし、保管庫か、その中のフォルダを選ぶ。保管庫は、Obsidian で「デバイスのストレージ」に作ったもの。
+3. Bluetooth のある Linux の PC で、Bluetooth を止めてからシミュレータを動かし、`Esc` `y` を押す。
+
+```console
+$ cargo build --release -p umbra-sim
+$ python3 -m venv venv && venv/bin/pip install bumble==0.0.236
+$ sudo systemctl stop bluetooth
+$ target/release/umbra-sim --link 'sudo venv/bin/python tools/ble-link.py hci-socket:0' ~/notes
+$ sudo systemctl start bluetooth
+```
+
+シミュレータの中から `sudo` を呼ぶので、先に `sudo -v` でパスワードを済ませておきます。止めている間、PC のほかの Bluetooth 機器は
+使えません。初めてつなぐときは、スマホにペアリングを許可するかを尋ねる画面か通知が出ます。
+
+スマホ側で書き換えた原稿は上書きせず、`memo (PicoCalc).md` のような別の名前で保存します。
 
 ## クレート
 
@@ -104,16 +130,19 @@ Pico 2 W 向けに、BLE まで組み込んだ計測用のプログラム (`firm
 
 ### Android との同期
 
-[`android/gate`](android/gate) は、原稿を受け取って保存する Kotlin の部品です。画面と BLE の部分はまだありません。
-形式と手順は[同期の形式と手順](docs/sync-protocol.md)にあります。JDK 21 で動きます。
+[`android/gate`](android/gate) は受け取って保存する判断、[`android/app`](android/app) は BLE と画面です。形式と手順は
+[同期の形式と手順](docs/sync-protocol.md)にあります。`gate` のテストは JDK 21 だけで動き、`app` には Android SDK が要ります。
 
 ```console
 $ UMBRA_TRACES=/tmp/traces.txt cargo test -p umbra-gate
-$ cd android && UMBRA_TRACES=/tmp/traces.txt ./gradlew test
+$ cd android && UMBRA_TRACES=/tmp/traces.txt ./gradlew :gate:test
 ```
 
 1 つ目は、欠けや切断だらけの仮想の通信路で両側 (どちらも Rust) をつなぎ、起きたやりとりを書き出します。2 つ目は、
 それと[共通のテストデータ](testdata/sync/README.md)を、Kotlin の実装で再生します。
+
+[`android/e2e`](android/e2e) は、シミュレータで書いた原稿が仮想の BLE を通り、エミュレータのアプリに届くことを確かめます。
+PR ごとに CI で動きます。
 
 ### 変換辞書を作って質を測る
 

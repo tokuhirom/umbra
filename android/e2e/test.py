@@ -27,11 +27,11 @@ def shell(command, **options):
 
 
 def screen():
-    """画面にある部品。"""
+    """画面にある部品の属性。"""
     shell("uiautomator dump /sdcard/ui.xml", check=False)
     text = shell("cat /sdcard/ui.xml; rm /sdcard/ui.xml", check=False)
     try:
-        return list(ElementTree.fromstring(text).iter("node"))
+        return [node.attrib for node in ElementTree.fromstring(text).iter("node")]
     except ElementTree.ParseError:
         return []
 
