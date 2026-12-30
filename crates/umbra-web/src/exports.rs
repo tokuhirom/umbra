@@ -6,6 +6,8 @@
 
 use std::cell::RefCell;
 
+use umbra_hal::Time;
+
 use crate::web::Web;
 
 thread_local! {
@@ -60,6 +62,25 @@ pub extern "C" fn umbra_choose(dict: usize) -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn umbra_key(shift: bool) {
     with_input(|web, name| web.key(name, shift));
+}
+
+/// 今の UNIX 時刻 (秒) と、UTC より進んでいる分数を渡す。画面が変わったら真を返す。
+#[unsafe(no_mangle)]
+pub extern "C" fn umbra_time(unix: f64, utc_offset_minutes: i32) -> bool {
+    let utc_offset_minutes = i16::try_from(utc_offset_minutes).unwrap_or(0);
+    with(|web| web.set_time(Time { unix: unix as u64, utc_offset_minutes }))
+}
+
+/// 入力の仮の電池残量 (`85`、`85+`、`none`) を出す。
+#[unsafe(no_mangle)]
+pub extern "C" fn umbra_battery() -> bool {
+    with_input(Web::set_battery)
+}
+
+/// 入力の仮の同期状態 (`none`、`pending`、`sending`、`done`、`failed`) を出す。
+#[unsafe(no_mangle)]
+pub extern "C" fn umbra_sync() -> bool {
+    with_input(Web::set_sync)
 }
 
 /// 書き換えていれば保存する。

@@ -1,10 +1,12 @@
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::process::Command;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use umbra_ed::{Rect, SCREEN_HEIGHT, SCREEN_WIDTH};
-use umbra_hal::{Key, KeyEvent};
+use umbra_hal::{Clock, Key, KeyEvent, Time};
 use umbra_ime::Converter;
-use umbra_sim::{App, Converters, Desk};
+use umbra_sim::{App, Converters, Desk, FakeBattery, Meters, Status};
+use umbra_sync::SyncState;
 
 use crate::disk::DiskStorage;
 
@@ -14,6 +16,7 @@ pub type SimApp = App<Box<dyn Converter>>;
 pub struct Session {
     desk: Desk<Box<dyn Converter>, DiskStorage>,
     converters: Converters,
+    meters: Meters<FakeBattery, PcClock>,
     started: Instant,
 }
 
@@ -37,7 +40,8 @@ impl Session {
         };
         // 辞書を開くときの読み出しは数えない
         converters.take_reads();
-        Ok(Self { desk, converters, started: Instant::now() })
+        let meters = Meters::new(FakeBattery::default(), PcClock::new());
+        Ok(Self { desk, converters, meters, started: Instant::now() })
     }
 
     pub fn app(&mut self) -> &mut SimApp {
@@ -56,9 +60,18 @@ impl Session {
         false
     }
 
-    /// 打っていない間に呼ぶ。自動保存を試みたら真を返す。
+    /// 電池と同期はつながっていないので、決めた値を出す。
+    pub fn fake(&mut self, battery: FakeBattery, sync: SyncState) {
+        self.meters.set_battery(battery);
+        // 時計は動かし始めてから出す。キー列を流すだけなら、結果が毎回同じになる
+        self.desk.app.set_status(Status { sync, battery: battery.0, time: None });
+    }
+
+    /// 打っていない間に呼ぶ。描き直すものがあれば真を返す。
     pub fn tick(&mut self) -> bool {
-        self.desk.tick(self.started.elapsed())
+        let now = self.started.elapsed();
+        let saved = self.desk.tick(now);
+        self.meters.update(&mut self.desk.app, now) || saved
     }
 
     /// 止められない終わり方をするときに、文章を残す。元のファイルに保存できなければ別の場所に書く。
@@ -88,6 +101,40 @@ impl Session {
     }
 }
 
+/// PC の時計。
+struct PcClock {
+    utc_offset_minutes: i16,
+}
+
+impl PcClock {
+    /// 標準ライブラリでは時差が分からないので、`date` に尋ねる。
+    fn new() -> Self {
+        let output = Command::new("date").arg("+%z").output().ok();
+        let offset = output.and_then(|o| parse_offset(std::str::from_utf8(&o.stdout).ok()?.trim()));
+        Self { utc_offset_minutes: offset.unwrap_or(0) }
+    }
+}
+
+impl Clock for PcClock {
+    type Error = std::time::SystemTimeError;
+
+    fn now(&mut self) -> Result<Option<Time>, Self::Error> {
+        let unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        Ok(Some(Time { unix, utc_offset_minutes: self.utc_offset_minutes }))
+    }
+}
+
+/// `+0900` を分にする。
+fn parse_offset(text: &str) -> Option<i16> {
+    let (sign, digits) = match text.split_at_checked(1)? {
+        ("+", digits) => (1, digits),
+        ("-", digits) => (-1, digits),
+        _ => return None,
+    };
+    let (hours, minutes) = digits.split_at_checked(2)?;
+    Some(sign * (hours.parse::<i16>().ok()? * 60 + minutes.parse::<i16>().ok()?))
+}
+
 /// 前に残したものを上書きしない名前で書き、その場所を返す。
 fn rescue(base: &Path, text: &str) -> std::io::Result<PathBuf> {
     let mut number = 1;
@@ -104,5 +151,18 @@ fn rescue(base: &Path, text: &str) -> std::io::Result<PathBuf> {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => number += 1,
             Err(e) => return Err(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_offset;
+
+    #[test]
+    fn reads_the_utc_offset() {
+        assert_eq!(parse_offset("+0900"), Some(540));
+        assert_eq!(parse_offset("-0330"), Some(-210));
+        assert_eq!(parse_offset(""), None);
+        assert_eq!(parse_offset("JST"), None);
     }
 }

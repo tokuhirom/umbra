@@ -3,8 +3,8 @@ use umbra_files::{Document, MAX_LEN, Picked, Picker, file_name, parent};
 use umbra_hal::{Key, KeyEvent};
 use umbra_ime::{Converter, Ime, Mode, State};
 
-use crate::Keymap;
 use crate::prompt::{Prompt, PromptKind};
+use crate::{Keymap, Status};
 
 /// アプリの外側で実行する処理。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +57,7 @@ pub struct App<C> {
     notice: Option<String>,
     /// 保存できずに終われなかった。
     unsaved_warning: bool,
+    status: Status,
     shown: Screen,
 }
 
@@ -74,6 +75,7 @@ impl<C: Converter> App<C> {
             last_query: String::new(),
             notice: None,
             unsaved_warning: false,
+            status: Status::default(),
             shown: Screen::default(),
         }
     }
@@ -99,6 +101,15 @@ impl<C: Converter> App<C> {
     /// 最後に [`App::refresh`] した画面。
     pub fn screen(&self) -> &Screen {
         &self.shown
+    }
+
+    /// 最上部に出している同期、電池、時計。
+    pub fn status(&self) -> Status {
+        self.status
+    }
+
+    pub fn set_status(&mut self, status: Status) {
+        self.status = status;
     }
 
     pub fn picker(&self) -> Option<&Picker> {
@@ -352,8 +363,7 @@ impl<C: Converter> App<C> {
             Mode::Hiragana => "あ",
             Mode::Direct => "A",
         };
-        // BLE と電池は実機がないので値なしの表示
-        let right = format!(" {mode} BT:- --%");
+        let right = format!(" {mode} {}", self.status.text());
         let left = COLS - width(&right);
         if let Some(prompt) = &self.prompt {
             let col = grid.put_str(0, 0, prompt.kind.label(), Style::Normal);

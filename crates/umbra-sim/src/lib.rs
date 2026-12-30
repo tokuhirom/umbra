@@ -10,6 +10,7 @@ mod keymap;
 mod options;
 mod prompt;
 mod script;
+mod status;
 
 pub use app::{App, Effect};
 pub use desk::{AUTOSAVE_AFTER, Desk};
@@ -17,3 +18,4 @@ pub use frame::Frame;
 pub use keymap::Keymap;
 pub use options::{Converters, Method, Options};
 pub use script::parse_script;
+pub use status::{FakeBattery, Meters, Status, parse_sync};

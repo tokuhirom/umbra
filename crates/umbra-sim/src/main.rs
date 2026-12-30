@@ -4,7 +4,8 @@ use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use minifb::Scale;
-use umbra_sim::{Method, Options, parse_script};
+use umbra_sim::{FakeBattery, Method, Options, parse_script, parse_sync};
+use umbra_sync::SyncState;
 
 use crate::session::Session;
 
@@ -27,6 +28,8 @@ const USAGE: &str = "\
   --method <方式>    lattice (最小コスト法、既定)、open<差> (自信のない語をひらがなに開く)、
                      longest<N> (N 文節最長一致法)
   --sd <ミリ秒>      語の並びを SD カードから読むものとし、512 バイトごとに待たせる
+  --battery <残量>   最上部に出す仮の電池残量。85 (既定)、85+ (充電中)、none
+  --sync <状態>      最上部に出す仮の同期状態。none、pending (既定)、sending、done、failed
 
 --dict と --method は繰り返し指定でき、動かしながら F3 と F2 で切り替える。
 変換中に切り替えると、同じ読みを変換し直す。
@@ -54,6 +57,8 @@ fn run() -> Result<(), String> {
     let mut scale = Scale::X2;
     let mut path = None;
     let mut options = Options::default();
+    let mut battery = FakeBattery::default();
+    let mut sync = SyncState::Pending;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -77,6 +82,10 @@ fn run() -> Result<(), String> {
                 options.sd_delay =
                     Some(Duration::try_from_secs_f64(delay / 1000.0).map_err(|_| USAGE)?);
             }
+            "--battery" => {
+                battery = args.next().as_deref().and_then(FakeBattery::parse).ok_or(USAGE)?;
+            }
+            "--sync" => sync = args.next().as_deref().and_then(parse_sync).ok_or(USAGE)?,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -91,7 +100,8 @@ fn run() -> Result<(), String> {
     }
     let path = path.unwrap_or_else(|| PathBuf::from("."));
     let resume = !matches!(mode, Mode::Script(_));
-    let session = Session::new(&path, resume, options.load()?)?;
+    let mut session = Session::new(&path, resume, options.load()?)?;
+    session.fake(battery, sync);
     match mode {
         Mode::Window => window::run(session, scale),
         Mode::Terminal => terminal::run(session),

@@ -15,6 +15,7 @@ umbra-files = { path = "crates/umbra-files" }
 umbra-hal = { path = "crates/umbra-hal" }
 umbra-ime = { path = "crates/umbra-ime" }
 umbra-sim = { path = "crates/umbra-sim" }
+umbra-sync = { path = "crates/umbra-sync" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

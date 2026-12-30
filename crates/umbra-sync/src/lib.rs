@@ -10,10 +10,12 @@
 mod chunk;
 mod crc32;
 mod outbox;
+mod state;
 
 pub use chunk::{CHUNK_HEADER_LEN, Chunk, chunks};
 pub use crc32::crc32;
 pub use outbox::{ItemId, Operation, OutboxItem, Records};
+pub use state::SyncState;
 
 /// 仮の UUID。`umbra-gate` と合わせて確定させる。
 pub const SERVICE_UUID: u128 = 0x7cca2b3b1ee9422f95716ce0895bb3fc;
