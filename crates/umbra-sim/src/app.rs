@@ -1,4 +1,5 @@
 use umbra_ed::{COLS, DOCK_ROWS, Editor, Found, Grid, Rect, Screen, Style, char_cells};
+use umbra_files::{Document, MAX_LEN, Picked, Picker, file_name, parent};
 use umbra_hal::{Key, KeyEvent};
 use umbra_ime::{Converter, Ime, Mode, State};
 
@@ -6,11 +7,23 @@ use crate::Keymap;
 use crate::prompt::{Prompt, PromptKind};
 
 /// アプリの外側で実行する処理。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     Save,
     Sync,
+    /// 保存してから終わる。
     Quit,
+    /// 保存できないと知ったうえで終わる。
+    QuitWithoutSaving,
+    /// フォルダの一覧を出す。
+    List(String),
+    /// 保存してから、ほかのファイルに切り替える。
+    Open(String),
+    /// 新しいファイルを作って切り替える。
+    Create {
+        dir: String,
+        name: String,
+    },
 }
 
 /// 検索で見つけた場所を順に見ている状態。
@@ -22,7 +35,8 @@ struct Search {
 }
 
 pub struct App<C> {
-    file_name: String,
+    /// 開いているファイル。まだ名前がなければ空。
+    path: String,
     editor: Editor,
     ime: Ime<C>,
     keymap: Keymap,
@@ -30,26 +44,29 @@ pub struct App<C> {
     /// 開いている間は、打った文字が本文ではなくここに入る。
     prompt: Option<Prompt>,
     search: Option<Search>,
+    picker: Option<Picker>,
     last_query: String,
     /// ドックに出す一時的なメッセージ。次のキーで消える。
     notice: Option<String>,
-    quit_warned: bool,
+    /// 保存できずに終われなかった。
+    unsaved_warning: bool,
     shown: Screen,
 }
 
 impl<C: Converter> App<C> {
-    pub fn new(file_name: &str, text: &str, converter: C) -> Self {
+    pub fn new(path: &str, text: &str, converter: C) -> Self {
         Self {
-            file_name: file_name.into(),
+            path: path.into(),
             editor: Editor::new(text),
             ime: Ime::new(converter),
             keymap: Keymap::default(),
             command_bar: false,
             prompt: None,
             search: None,
+            picker: None,
             last_query: String::new(),
             notice: None,
-            quit_warned: false,
+            unsaved_warning: false,
             shown: Screen::default(),
         }
     }
@@ -73,13 +90,46 @@ impl<C: Converter> App<C> {
         &self.shown
     }
 
+    pub fn picker(&self) -> Option<&Picker> {
+        self.picker.as_ref()
+    }
+
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
     pub fn notify(&mut self, message: &str) {
         self.notice = Some(message.into());
     }
 
-    pub fn mark_saved(&mut self) {
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// 本文を `path` に保存し終えた。
+    pub fn mark_saved(&mut self, path: &str) {
         self.editor.mark_saved();
-        self.notify("保存しました");
+        self.path = path.into();
+    }
+
+    /// 本文を差し替える。IME の状態は残る。
+    pub fn open(&mut self, document: Document) {
+        self.editor = Editor::new(document.text);
+        self.editor.set_cursor(document.cursor);
+        self.path = document.path;
+        self.prompt = None;
+        self.search = None;
+        self.picker = None;
+    }
+
+    pub fn show_files(&mut self, picker: Picker) {
+        self.picker = Some(picker);
+    }
+
+    /// 保存できないので終わらず、捨ててよいかを尋ねる。
+    pub fn warn_unsaved(&mut self) {
+        self.command_bar = true;
+        self.unsaved_warning = true;
     }
 
     pub fn handle(&mut self, event: KeyEvent) -> Option<Effect> {
@@ -90,6 +140,9 @@ impl<C: Converter> App<C> {
         if self.search.is_some() && self.handle_search(event.key) {
             return None;
         }
+        if self.prompt.is_none() && self.picker.is_some() {
+            return self.handle_picker(event);
+        }
         let before = self.ime.state();
         let action = self.keymap.action(event, before);
         let response = action.map(|a| self.ime.handle(a));
@@ -99,25 +152,33 @@ impl<C: Converter> App<C> {
         if let Some(text) = response.as_ref().and_then(|r| r.commit.as_deref()) {
             match &mut self.prompt {
                 Some(prompt) => prompt.text.push_str(text),
-                None => self.editor.insert(text),
+                None => self.insert(text),
             }
         }
         if before == State::Idle && !response.is_some_and(|r| r.consumed) {
             match self.prompt {
-                Some(_) => self.edit_prompt(event.key),
+                Some(_) => return self.edit_prompt(event.key),
                 None => self.edit(event.key),
             }
         }
         None
     }
 
+    fn insert(&mut self, text: &str) {
+        if self.editor.buffer().len() + text.len() > MAX_LEN {
+            self.notify("長さの上限です。続きは別のファイルへ");
+        } else {
+            self.editor.insert(text);
+        }
+    }
+
     /// IME が使わなかったキーを本文に適用する。
     fn edit(&mut self, key: Key) {
         let ed = &mut self.editor;
         match key {
-            Key::Char(c) => ed.insert(c.encode_utf8(&mut [0; 4])),
-            Key::Enter => ed.insert("\n"),
-            Key::Tab => ed.insert("\t"),
+            Key::Char(c) => self.insert(c.encode_utf8(&mut [0; 4])),
+            Key::Enter => self.insert("\n"),
+            Key::Tab => self.insert("\t"),
             Key::Esc => self.command_bar = true,
             Key::Backspace => ed.backspace(),
             Key::Delete => ed.delete(),
@@ -132,22 +193,41 @@ impl<C: Converter> App<C> {
     }
 
     /// IME が使わなかったキーを入力欄に適用する。
-    fn edit_prompt(&mut self, key: Key) {
-        let Some(prompt) = &mut self.prompt else { return };
+    fn edit_prompt(&mut self, key: Key) -> Option<Effect> {
+        let prompt = self.prompt.as_mut()?;
         match key {
             Key::Char(c) => prompt.text.push(c),
             Key::Backspace => {
                 prompt.text.pop();
             }
             Key::Esc => self.prompt = None,
-            Key::Enter => match prompt.kind {
+            Key::Enter => match &prompt.kind {
                 PromptKind::Find => {
                     let query = std::mem::take(&mut prompt.text);
                     self.start_search(query);
                 }
+                // 作れなければ打ち直せるように、開いたままにする
+                PromptKind::NewFile { dir } => {
+                    return Some(Effect::Create { dir: dir.clone(), name: prompt.text.clone() });
+                }
             },
             _ => {}
         }
+        None
+    }
+
+    fn handle_picker(&mut self, event: KeyEvent) -> Option<Effect> {
+        let picker = self.picker.as_mut()?;
+        match picker.handle(event)? {
+            Picked::File(path) if path != self.path => return Some(Effect::Open(path)),
+            Picked::File(_) | Picked::Close => self.picker = None,
+            Picked::Folder(dir) => return Some(Effect::List(dir)),
+            Picked::New => {
+                let dir = picker.dir().into();
+                self.prompt = Some(Prompt::new(PromptKind::NewFile { dir }));
+            }
+        }
+        None
     }
 
     /// 空なら前と同じ語を探す。
@@ -191,16 +271,18 @@ impl<C: Converter> App<C> {
     }
 
     fn handle_command(&mut self, key: Key) -> Option<Effect> {
-        let quit_warned = std::mem::take(&mut self.quit_warned);
+        let unsaved_warning = std::mem::take(&mut self.unsaved_warning);
         self.command_bar = false;
         match key {
             Key::Char('s') => return Some(Effect::Save),
             Key::Char('f') => self.prompt = Some(Prompt::new(PromptKind::Find)),
-            Key::Char('y') => return Some(Effect::Sync),
-            Key::Char('q') if self.editor.is_modified() && !quit_warned => {
-                self.command_bar = true;
-                self.quit_warned = true;
+            Key::Char('o') => return Some(Effect::List(parent(&self.path).into())),
+            Key::Char('n') => {
+                let dir = parent(&self.path).into();
+                self.prompt = Some(Prompt::new(PromptKind::NewFile { dir }));
             }
+            Key::Char('y') => return Some(Effect::Sync),
+            Key::Char('q') if unsaved_warning => return Some(Effect::QuitWithoutSaving),
             Key::Char('q') => return Some(Effect::Quit),
             // 続けて戻せるようにコマンドバーを開いたままにする
             Key::Char('u') => {
@@ -220,7 +302,10 @@ impl<C: Converter> App<C> {
     /// 画面を組み立て直し、前回から変わった矩形を返す。
     pub fn refresh(&mut self) -> Vec<Rect> {
         let mut screen = Screen::default();
-        self.editor.render(&mut screen.editor);
+        match &mut self.picker {
+            Some(picker) => picker.render(&mut screen.editor),
+            None => self.editor.render(&mut screen.editor),
+        }
         self.draw_status(&mut screen.status);
         if self.prompt.is_some() {
             screen.editor.hide_caret();
@@ -244,21 +329,25 @@ impl<C: Converter> App<C> {
             let col = grid.put_str(0, 0, prompt.kind.label(), Style::Normal);
             let col = grid.put_str(0, col, tail(&prompt.text, left - col), Style::Normal);
             grid.set_caret(0, col);
+        } else if let Some(picker) = &self.picker {
+            let col = grid.put_str(0, 0, "ファイル: ", Style::Normal);
+            grid.put_str(0, col, tail(picker.dir(), left - col), Style::Normal);
         } else {
             let mark = if self.editor.is_modified() { "*" } else { "" };
-            let col = grid.put_str(0, 0, &self.file_name, Style::Normal);
+            let name = if self.path.is_empty() { "(無題)" } else { file_name(&self.path) };
+            let col = grid.put_str(0, 0, head(name, left - mark.len()), Style::Normal);
             grid.put_str(0, col, mark, Style::Normal);
         }
         grid.put_str(0, left, &right, Style::Normal);
     }
 
     fn draw_dock(&self, grid: &mut Grid<DOCK_ROWS>) {
-        if self.quit_warned {
-            grid.put_str(0, 0, "未保存の変更があります", Style::Normal);
-            grid.put_str(1, 0, "q:破棄して終了 s:保存 Esc:戻る", Style::Normal);
+        if self.unsaved_warning {
+            grid.put_str(0, 0, "保存できません。終わると文章が消えます", Style::Normal);
+            grid.put_str(1, 0, "q:捨てて終了 s:保存 Esc:戻る", Style::Normal);
         } else if self.command_bar {
-            grid.put_str(0, 0, "s:保存 f:検索 u:元に戻す r:やり直す", Style::Normal);
-            grid.put_str(1, 0, "y:同期 q:終了 Esc:戻る", Style::Normal);
+            grid.put_str(0, 0, "s:保存 o:ファイル n:新規 f:検索 y:同期", Style::Normal);
+            grid.put_str(1, 0, "u:元に戻す r:やり直す q:終了 Esc:戻る", Style::Normal);
         } else if let Some(notice) = &self.notice {
             grid.put_str(0, 0, notice, Style::Normal);
         } else if self.ime.state() == State::Converting {
@@ -275,13 +364,20 @@ impl<C: Converter> App<C> {
             grid.put_str(0, 0, &line, Style::Normal);
             grid.put_str(1, 0, "↓:次 ↑:前 Enter:ここで編集 Esc:戻る", Style::Normal);
         } else if let (Some(prompt), State::Idle) = (&self.prompt, self.ime.state()) {
-            if prompt.text.is_empty() && !self.last_query.is_empty() {
+            if let PromptKind::NewFile { dir } = &prompt.kind {
+                grid.put_str(0, 0, "Enter:作る Esc:やめる", Style::Normal);
+                let place = if dir.is_empty() { "" } else { " フォルダ: " };
+                let hint = if prompt.text.is_empty() { "空なら「無題」" } else { "" };
+                grid.put_str(1, 0, &format!("{hint}{place}{dir}"), Style::Normal);
+            } else if prompt.text.is_empty() && !self.last_query.is_empty() {
                 let line = format!("Enter:前と同じ語 {}", self.last_query);
                 grid.put_str(0, 0, &line, Style::Normal);
                 grid.put_str(1, 0, "Esc:やめる", Style::Normal);
             } else {
                 grid.put_str(0, 0, "Enter:探す Esc:やめる", Style::Normal);
             }
+        } else if let Some(picker) = &self.picker {
+            picker.render_help(grid);
         } else {
             // 長い読みは末尾が見えるように先頭を切る
             grid.put_str(0, 0, tail(&self.ime.preedit(), COLS), Style::Normal);
@@ -310,6 +406,15 @@ fn draw_strip<const ROWS: usize>(
             break;
         }
     }
+}
+
+/// `cols` に収まる先頭の部分。
+fn head(text: &str, cols: usize) -> &str {
+    let mut chars = text.chars();
+    while width(chars.as_str()) > cols {
+        chars.next_back();
+    }
+    chars.as_str()
 }
 
 /// `cols` に収まる末尾の部分。

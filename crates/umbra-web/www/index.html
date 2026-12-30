@@ -50,7 +50,7 @@
     <label class="check"><input id="keyboard-shown" type="checkbox"> 画面のキーボード</label>
     <button id="copy" type="button">文章をコピー</button>
     <button id="download" type="button">ファイルに保存</button>
-    <button id="clear" type="button">すべて消す</button>
+    <button id="clear" type="button">全ファイルを消す</button>
   </div>
 
   <h2>打ち方</h2>
@@ -61,13 +61,15 @@
     <div><dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>文節の移動</dd></div>
     <div><dt><kbd>Shift</kbd> + <kbd>←</kbd> <kbd>→</kbd></dt><dd>文節の伸縮 (<kbd>Tab</kbd> でも切り替え)</dd></div>
     <div><dt><kbd>Esc</kbd></dt><dd>取り消し。何も打っていなければコマンド</dd></div>
+    <div><dt><kbd>Esc</kbd> <kbd>o</kbd></dt><dd>ファイルの一覧。<kbd>↑</kbd> <kbd>↓</kbd> で選び、<kbd>Enter</kbd> で開く</dd></div>
+    <div><dt><kbd>Esc</kbd> <kbd>n</kbd></dt><dd>新しいファイル。名前を打って <kbd>Enter</kbd> (空なら「無題」)</dd></div>
     <div><dt><kbd>Esc</kbd> <kbd>f</kbd></dt><dd>検索。語を打って <kbd>Enter</kbd>、見つかったら <kbd>↓</kbd> <kbd>↑</kbd> で次と前</dd></div>
     <div><dt><kbd>F1</kbd></dt><dd>かなと英字の切り替え (<kbd>Ctrl</kbd> + <kbd>Space</kbd> も同じ)</dd></div>
     <div><dt><kbd>F2</kbd> <kbd>F3</kbd></dt><dd>方式と辞書の切り替え。変換中なら、同じ読みを変換し直す</dd></div>
   </dl>
 
   <h2>文章の扱い</h2>
-  <p>打った文章はこのブラウザの中にだけ自動で保存し、どこにも送りません。ブラウザのデータを消すと文章も消えます。</p>
+  <p>打った文章はこのブラウザの中にだけ自動で保存し、どこにも送りません。ファイルを切り替えるときも、前の文章は残ります。ブラウザのデータを消すと文章も消えます。</p>
 
   <h2>ライセンス</h2>
   <ul>

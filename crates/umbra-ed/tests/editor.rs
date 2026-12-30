@@ -91,7 +91,7 @@ fn moves_vertically_over_wrapped_rows_keeping_the_column() {
 
 #[test]
 fn end_stays_on_the_wrapped_row() {
-    let mut ed = Editor::new(&"あ".repeat(25));
+    let mut ed = Editor::new("あ".repeat(25));
     ed.end();
     assert_eq!(screen(&mut ed).editor.caret(), Some((0, 38)));
     ed.home();

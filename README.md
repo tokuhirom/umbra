@@ -6,7 +6,7 @@ PicoCalc を、静かに文章を書くための専用端末にするファー�
 ## 試す
 
 ```console
-$ cargo run --release -p umbra-sim -- memo.md
+$ cargo run --release -p umbra-sim -- ~/notes
 $ cargo run -p umbra-sim -- --terminal memo.md
 $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><enter>'
 ```
@@ -17,7 +17,10 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 
 ブラウザで動く [Web 版](https://tokuhirom.github.io/umbra/)もあります (`main` から公開)。
 
-保存は `Esc` に続けて `s` です。保存せずにウィンドウを閉じると、文章を `memo.md.unsaved1` のような別名で残します。
+フォルダを指定すると、その中の `.md` と `.txt` を切り替えて書け、次に開いたときは続きから始まります。
+
+文章は書き換えて 5 秒後に自動で保存し、ファイルを切り替えるときや終わるときにも保存します。すぐ保存するには `Esc` に
+続けて `s` を押します。ほかのソフトが同じファイルを書き換えていたら、上書きせず `memo 2.md` のような別名で保存します。
 
 何も指定しないと、辞書は 40 語ほどのモックです (実際の辞書は「変換辞書を作って質を測る」)。入っている語は
 [`mock.rs`](crates/umbra-ime/src/mock.rs) を見てください。
@@ -32,6 +35,10 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 | `Esc` | コマンドバー | 取り消し | 読みに戻す |
 | `F1` (`Ctrl+Space`) | あ / A の切り替え | 確定して切り替え | 確定して切り替え |
 
+ファイルの一覧は `Esc` に続けて `o` です。`↑` `↓` で選び、`Enter` で開きます。`←` で上のフォルダに戻ります。
+新しいファイルは `Esc` に続けて `n` で、名前を打って `Enter` を押すと、開いているファイルと同じフォルダに作ります。
+名前が空なら「無題」になります。
+
 本文の検索は `Esc` に続けて `f` です。探す語も本文と同じように変換して打ち、`Enter` で探します。見つかったら `↓` `↑` で
 次と前へ移り、`Enter` でその場所の編集に、`Esc` で探す前の場所に戻ります。何も打たずに `Enter` を押すと、前と同じ語を探します。
 
@@ -44,6 +51,7 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 | --- | --- | --- | --- |
 | `umbra-ime` | ローマ字入力、連文節変換、状態機械 | ○ | 使う |
 | `umbra-ed` | テキストバッファ、折り返しと禁則、差分矩形 | ○ | 使う |
+| `umbra-files` | 原稿ファイルの一覧、切り替え、保存 | ○ | 使う |
 | `umbra-draw` | 文字の格子をフォントで画素にする | ○ | 使わない |
 | `umbra-sync` | BLE で送る断片と outbox の形式 | ○ | 使わない |
 | `umbra-hal` | ハードウェアのトレイト定義 | ○ | 使わない |
@@ -65,7 +73,7 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 $ cargo test
 $ cargo clippy --all-targets
 $ rustup target add thumbv7em-none-eabi
-$ cargo check --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw
+$ cargo check --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-files
 ```
 
 最後のコマンドは `std` のないターゲットでビルドできることの確認です。
