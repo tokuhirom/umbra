@@ -41,6 +41,10 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 外部クレートには依存していません。変換方式は `umbra-ime` の `Converter` トレイトで
 差し替えられます。
 
+## 技術選定
+
+決めたことと理由は [`docs/adr/`](docs/adr/README.md) にあります。
+
 ## 開発
 
 ```console
