@@ -19,6 +19,7 @@ import sys
 from bumble.core import AdvertisingData, UUID
 from bumble.device import Device, DeviceConfiguration, Peer
 from bumble.hci import Address
+from bumble.keys import JsonKeyStore
 from bumble.pairing import PairingConfig, PairingDelegate
 from bumble.transport import open_transport
 
@@ -80,7 +81,6 @@ async def find(device, timeout):
 async def secure(device, connection, timeout):
     """前にペアリングした相手ならその鍵で、初めてならペアリングして暗号化する。"""
     peer = str(connection.peer_address)
-    log(f"DEBUG {peer} {connection.peer_address!r} {connection.peer_resolvable_address} {[(n, k.address_type, k.irk is not None, k.ltk is not None) for n, k in await device.keystore.get_all()]}")
     if await device.keystore.get(peer):
         try:
             return await asyncio.wait_for(connection.encrypt(), 10)
@@ -96,12 +96,10 @@ async def run(args):
     release(args.transport)
     args.state.mkdir(parents=True, exist_ok=True)
     async with await open_transport(args.transport) as (source, sink):
-        config = DeviceConfiguration(
-            name="Umbra",
-            address=own_address(args.state),
-            keystore=f"JsonKeyStore:{args.state / 'keys.json'}",
-        )
+        config = DeviceConfiguration(name="Umbra", address=own_address(args.state))
         device = Device.from_config_with_hci(config, source, sink)
+        # 既定では Bluetooth の部品のアドレスごとに分かれる。仮想の BLE では、そのアドレスが毎回変わる
+        device.keystore = JsonKeyStore("umbra", str(args.state / "keys.json"))
         delegate = PairingDelegate(PairingDelegate.NO_OUTPUT_NO_INPUT)
         device.pairing_config_factory = lambda _: PairingConfig(delegate=delegate)
         await device.power_on()

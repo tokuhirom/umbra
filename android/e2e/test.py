@@ -140,7 +140,6 @@ def main():
         accepting.join()
         if failure:
             print("pairing:", failure[0])
-    print((WORK / "state/keys.json").read_text())
     assert "送済" in output and "--:--" not in output, output
     expect({"無題.md": "私の名前"})
     shell("cmd statusbar collapse")
