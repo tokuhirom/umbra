@@ -58,10 +58,11 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 | `umbra-ime` | ローマ字入力、連文節変換、状態機械 | ○ | 使う |
 | `umbra-ed` | テキストバッファ、折り返しと禁則、差分矩形 | ○ | 使う |
 | `umbra-files` | 原稿ファイルの一覧、切り替え、保存 | ○ | 使う |
+| `umbra-app` | IME とエディタをつないだアプリ本体 | ○ | 使う |
 | `umbra-draw` | 文字の格子をフォントで画素にする | ○ | 使わない |
 | `umbra-sync` | BLE で送る断片と outbox の形式 | ○ | 使わない |
 | `umbra-hal` | ハードウェアのトレイト定義 | ○ | 使わない |
-| `umbra-sim` | IME とエディタをつないだ PC 用シミュレータ | - | - |
+| `umbra-sim` | アプリを PC で動かすシミュレータ | - | - |
 | `umbra-web` | シミュレータを WebAssembly にした Web 版 | - | - |
 | `umbra-dictgen` | Mozc の公開辞書を縮めるツールと、変換の質の測定 (PC 用) | - | - |
 
@@ -79,11 +80,21 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 $ cargo test
 $ cargo clippy --all-targets
 $ rustup target add thumbv7em-none-eabi
-$ cargo check --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-files
+$ cargo check --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-files -p umbra-app
 ```
 
 最後のコマンドは `std` のないターゲットでビルドできることの確認です。
-実機のボードに合わせたビルドはまだ試していません。
+
+### Flash と RAM の使用量を測る
+
+```console
+$ rustup target add thumbv8m.main-none-eabihf
+$ tools/measure-size.py
+```
+
+Pico 2 W 向けに、BLE まで組み込んだ計測用のプログラム (`firmware/size-probe`) をビルドして、機能ごとの大きさを
+表にします。実機で動かすためのものではありません。PR では、マージ先からの変化が自動でコメントされます。
+前提と結果は [ADR 0019](docs/adr/0019-flash-budget.md) にあります。
 
 ### 変換辞書を作って質を測る
 
