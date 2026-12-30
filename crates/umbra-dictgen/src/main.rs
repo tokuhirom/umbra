@@ -3,12 +3,12 @@ use std::process::ExitCode;
 use std::{env, fs, io};
 
 use umbra_dictgen::classes::{Classes, cluster};
-use umbra_dictgen::eval::{Method, evaluate, load_cases, parallel};
-use umbra_dictgen::heuristic::{SEGMENT_COST, Unigram};
-use umbra_dictgen::image::{Image, Section, build};
+use umbra_dictgen::eval::{CountingStore, Method, evaluate, load_cases, parallel};
+use umbra_dictgen::image::build;
 use umbra_dictgen::select::{composable, rank};
-use umbra_dictgen::source::{Matrix, Source};
+use umbra_dictgen::source::Source;
 use umbra_ime::Dictionary;
+use umbra_ime::image::{ImageDictionary, Section, index_len};
 
 const USAGE: &str = "\
 使い方:
@@ -20,9 +20,7 @@ eval の <辞書> に Mozc の dictionary_oss を渡すと、縮める前の質�
 方式:
   lattice    最小コスト法
   open<差>   最小コスト法。次点とのコスト差がこれより小さい語はひらがなに開く
-  onebit     最小コスト法。連接コストを、つながるかどうかの 1 ビットに減らす
-  fewest     文節数最小法 (onebit と同じ 1 ビットだけを使う)
-  longest<N> N 文節最長一致法 (同上)";
+  longest<N> N 文節最長一致法";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -58,20 +56,15 @@ fn parse_plan(s: &str) -> Option<(usize, usize)> {
     Some((budget.parse().ok()?, classes.parse().ok().filter(|&n| n >= 2)?))
 }
 
-/// 方式と、連接コストを 1 ビットに減らすなら文節 1 つごとに足すコスト。
-fn parse_method(s: &str) -> Option<(Method, Option<i16>)> {
-    Some(match s {
-        "lattice" => (Method::Lattice, None),
-        "onebit" => (Method::Lattice, Some(0)),
-        "fewest" => (Method::Lattice, Some(SEGMENT_COST)),
-        _ => match s.strip_prefix("open") {
-            Some(margin) => (Method::Open(margin.parse().ok()?), None),
-            None => {
-                let n = s.strip_prefix("longest")?.parse().ok()?;
-                (Method::Longest((1..=9).contains(&n).then_some(n)?), Some(0))
-            }
-        },
-    })
+fn parse_method(s: &str) -> Option<Method> {
+    if s == "lattice" {
+        return Some(Method::Lattice(0));
+    }
+    if let Some(margin) = s.strip_prefix("open") {
+        return Some(Method::Lattice(margin.parse().ok()?));
+    }
+    let n = s.strip_prefix("longest")?.parse().ok()?;
+    Some(Method::Longest((1..=9).contains(&n).then_some(n)?))
 }
 
 /// 上限に収まるだけの語を、優先順に詰める。入れた語の数も返す。
@@ -103,63 +96,41 @@ fn build_files(dir: &Path, out: &Path, plan: &[(usize, usize)]) -> io::Result<()
         let classes = cluster(&source.matrix, classes, source.unknown_id);
         fit(&source, &classes, &order, budget)
     });
-    println!("辞書\t語数\t合計\t読み\t語\t連接\t語の並び以外");
+    println!("辞書\t語数\t合計\t語の並び\t残り (Flash に置く)\tうち連接");
     for (&(budget, classes), (words, bytes)) in plan.iter().zip(images) {
         let name = format!("{budget}-{classes}.umd");
-        let Some(image) = Image::new(bytes) else {
+        let Some(image) = ImageDictionary::from_bytes(&bytes) else {
             println!("{name}\t収まらない");
             continue;
         };
-        let size = |s: &[Section]| s.iter().map(|&s| image.section(s).len()).sum::<usize>();
+        let list = image.word_store().len();
         println!(
-            "{name}\t{words}\t{}\t{}\t{}\t{}\t{}",
-            image.bytes().len(),
-            size(&[
-                Section::Louds,
-                Section::LoudsIndex,
-                Section::Labels,
-                Section::Ends,
-                Section::EndsIndex,
-                Section::Alphabet
-            ]),
-            size(&[Section::Words, Section::WordsIndex, Section::Chars, Section::Pairs]),
-            size(&[Section::Matrix]),
-            image.bytes().len() - size(&[Section::Words]),
+            "{name}\t{words}\t{}\t{list}\t{}\t{}",
+            bytes.len(),
+            bytes.len() - list,
+            image.section(Section::Matrix).len(),
         );
-        fs::write(out.join(name), image.bytes())?;
+        fs::write(out.join(name), bytes)?;
     }
     Ok(())
 }
 
-fn eval(dict: &Path, (method, one_bit): (Method, Option<i16>), files: &[&str]) -> io::Result<()> {
+fn eval(dict: &Path, method: Method, files: &[&str]) -> io::Result<()> {
     if dict.is_dir() {
-        let source = Source::load(dict)?;
-        let matrix = source.matrix.clone();
-        return eval_with(source, &matrix, method, one_bit, files);
+        return report(&Source::load(dict)?, method, files);
     }
-    let image = Image::new(fs::read(dict)?)
+    let bytes = fs::read(dict)?;
+    let image = index_len(&bytes)
+        .and_then(|n| bytes.split_at_checked(n))
+        .and_then(|(index, words)| ImageDictionary::new(index, CountingStore(words)))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "辞書の形式が違う"))?;
-    let matrix = image.matrix();
-    eval_with(image, &matrix, method, one_bit, files)
-}
-
-fn eval_with<D: Dictionary + Sync>(
-    dict: D,
-    matrix: &Matrix,
-    method: Method,
-    one_bit: Option<i16>,
-    files: &[&str],
-) -> io::Result<()> {
-    match one_bit {
-        Some(cost) => report(&Unigram::new(dict, matrix, cost), method, files),
-        None => report(&dict, method, files),
-    }
+    report(&image, method, files)
 }
 
 /// 集計を標準エラー出力に、1 件ごとの「読み、変換結果、違いの種類、正解」を標準出力に書く。
 fn report<D: Dictionary + Sync>(dict: &D, method: Method, files: &[&str]) -> io::Result<()> {
     eprintln!(
-        "データ\t完全一致\t文字F\tかなの違い\tかなのまま\t余計な漢字\t別の漢字\t語/字\t連接/字\t最大語数\t語ブロック/件\t最大\t索引ブロック/件"
+        "データ\t完全一致\t文字F\tかなの違い\tかなのまま\t余計な漢字\t別の漢字\t語/字\t連接/字\t最大語数\t語ブロック/件\t最大"
     );
     for file in files {
         let cases = load_cases(Path::new(file))?;
@@ -173,13 +144,12 @@ fn report<D: Dictionary + Sync>(dict: &D, method: Method, files: &[&str]) -> io:
         let mut row = format!("{file}\t{:.1}\t{:.2}", percent(score.exact), 100.0 * score.char_f());
         score.misses.iter().for_each(|&n| row += &format!("\t{:.1}", percent(n)));
         eprintln!(
-            "{row}\t{:.0}\t{:.0}\t{}\t{:.0}\t{}\t{:.0}",
+            "{row}\t{:.0}\t{:.0}\t{}\t{:.0}\t{}",
             per_char(score.words),
             per_char(score.connections),
             score.most_words,
-            score.blocks[0] as f64 / score.cases as f64,
+            score.blocks as f64 / score.cases as f64,
             score.most_blocks,
-            score.blocks[1] as f64 / score.cases as f64,
         );
     }
     Ok(())

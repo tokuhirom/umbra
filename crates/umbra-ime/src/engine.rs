@@ -6,6 +6,10 @@ use alloc::vec::Vec;
 use crate::convert::{Converter, Segment};
 use crate::romaji;
 
+/// 一度に変換する読みの最大の文字数。変換の作業メモリを抑える (ADR 0012)。
+/// 超えたぶんは [`Ime::rest`] に残り、確定した後に続けて変換できる。
+pub const MAX_CONVERT_CHARS: usize = 48;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     /// 未入力。
@@ -58,6 +62,7 @@ pub struct Ime<C> {
     converter: C,
     mode: Mode,
     state: State,
+    /// 変換中は、前から順に `segments` に対応し、残りは今回の変換に入らなかった読み。
     reading: String,
     /// まだかなになっていないローマ字。
     pending: String,
@@ -96,6 +101,12 @@ impl<C: Converter> Ime<C> {
         &self.segments
     }
 
+    /// 変換中の文節の後ろに残っている、長すぎて今回の変換に入らなかった読み。
+    pub fn rest(&self) -> &str {
+        let converted: usize = self.segments.iter().map(|s| s.reading.len()).sum();
+        &self.reading[converted..]
+    }
+
     /// 注目している文節の番号。
     pub fn focus(&self) -> usize {
         self.focus
@@ -103,7 +114,11 @@ impl<C: Converter> Ime<C> {
 
     pub fn handle(&mut self, action: Action) -> Response {
         if action == Action::ToggleMode {
-            let commit = self.take_commit();
+            let mut commit = self.take_commit();
+            // 残った読みも、かなのまま確定する
+            if let (Some(text), Some(rest)) = (&mut commit, self.take_commit()) {
+                text.push_str(&rest);
+            }
             self.mode = match self.mode {
                 Mode::Hiragana => Mode::Direct,
                 Mode::Direct => Mode::Hiragana,
@@ -132,7 +147,7 @@ impl<C: Converter> Ime<C> {
             Action::Input(c) => self.input(c),
             Action::Convert => {
                 romaji::flush(&mut self.pending, &mut self.reading);
-                self.segments = self.converter.convert(&self.reading);
+                self.segments = self.convert_front();
                 self.focus = 0;
                 self.state = State::Converting;
             }
@@ -161,7 +176,7 @@ impl<C: Converter> Ime<C> {
             // 変換結果を確定して、続きの入力を始める
             Action::Input(c) => {
                 let mut commit = self.take_commit();
-                if romaji::starts_reading(c) {
+                if self.state == State::Preedit || romaji::starts_reading(c) {
                     self.input(c);
                 } else if let Some(text) = &mut commit {
                     text.push(c);
@@ -192,6 +207,19 @@ impl<C: Converter> Ime<C> {
         self.state = State::Preedit;
     }
 
+    /// 読みの先頭から [`MAX_CONVERT_CHARS`] 文字までを変換する。
+    fn convert_front(&self) -> Vec<Segment> {
+        let Some((cut, _)) = self.reading.char_indices().nth(MAX_CONVERT_CHARS) else {
+            return self.converter.convert(&self.reading);
+        };
+        let mut segments = self.converter.convert(&self.reading[..cut]);
+        // 最後の文節は途中で切れているかもしれないので、残りの読みに回す
+        if segments.len() > 1 {
+            segments.pop();
+        }
+        segments
+    }
+
     /// 注目文節の右端を 1 文字動かし、それより後ろを区切り直す。
     /// 前の文節で選んだ候補は変えない。
     fn resize(&mut self, extend: bool) {
@@ -207,7 +235,12 @@ impl<C: Converter> Ime<C> {
         self.segments.extend(self.converter.convert(&rest[split..]));
     }
 
+    /// 確定する文字列を取り出す。変換に入らなかった読みがあれば、入力中の読みとして残す。
     fn take_commit(&mut self) -> Option<String> {
+        let rest = match self.state {
+            State::Converting => String::from(self.rest()),
+            _ => String::new(),
+        };
         let text = match self.state {
             State::Idle => return None,
             State::Preedit => {
@@ -217,6 +250,10 @@ impl<C: Converter> Ime<C> {
             State::Converting => self.segments.iter().map(Segment::surface).collect(),
         };
         self.reset();
+        if !rest.is_empty() {
+            self.reading = rest;
+            self.state = State::Preedit;
+        }
         Some(text)
     }
 

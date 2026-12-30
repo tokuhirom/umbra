@@ -1,5 +1,5 @@
 use umbra_ime::mock::MockDictionary;
-use umbra_ime::{Action, Ime, LatticeConverter, Mode, State};
+use umbra_ime::{Action, Ime, LatticeConverter, MAX_CONVERT_CHARS, Mode, State};
 
 type TestIme = Ime<LatticeConverter<MockDictionary>>;
 
@@ -130,4 +130,47 @@ fn unknown_words_stay_in_one_segment() {
     let ime = converted("pikoserupu");
     assert_eq!(surfaces(&ime), ["ぴこせるぷ"]);
     assert_eq!(ime.segments()[0].candidates, ["ぴこせるぷ", "ピコセルプ"]);
+}
+
+/// 「きょうは」15 回、60 文字。
+fn converted_long() -> TestIme {
+    let ime = converted(&"kyouha".repeat(15));
+    let converted: String = ime.segments().iter().map(|s| s.reading.as_str()).collect();
+    assert!(converted.chars().count() <= MAX_CONVERT_CHARS);
+    assert!(!ime.rest().is_empty());
+    assert_eq!(converted + ime.rest(), "きょうは".repeat(15));
+    ime
+}
+
+#[test]
+fn long_reading_is_converted_in_parts() {
+    let mut ime = converted_long();
+    let mut text = ime.handle(Action::Commit).commit.unwrap();
+    assert_eq!(ime.state(), State::Preedit);
+    ime.handle(Action::Convert);
+    assert_eq!(ime.rest(), "");
+    text += &ime.handle(Action::Commit).commit.unwrap();
+    assert_eq!(text, "今日は".repeat(15));
+    assert_eq!(ime.state(), State::Idle);
+}
+
+#[test]
+fn long_reading_is_never_lost() {
+    let mut ime = converted_long();
+    ime.handle(Action::ExtendSegment);
+    ime.handle(Action::Cancel);
+    assert_eq!(ime.preedit(), "きょうは".repeat(15));
+
+    // 変換中に続きを打つと、残った読みの後ろに付く
+    for (key, kana) in [('a', "あ"), ('#', "#")] {
+        let mut ime = converted_long();
+        let rest = ime.rest().to_string();
+        assert!(ime.handle(Action::Input(key)).commit.is_some());
+        assert_eq!(ime.preedit(), rest + kana);
+    }
+
+    let mut ime = converted_long();
+    let expected = surfaces(&ime).concat() + ime.rest();
+    assert_eq!(ime.handle(Action::ToggleMode).commit, Some(expected));
+    assert_eq!(ime.state(), State::Idle);
 }
