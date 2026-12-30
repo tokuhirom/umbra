@@ -1,0 +1,24 @@
+/// 1 行の入力欄。日本語も本文と同じ IME で入力する。
+pub struct Prompt {
+    pub kind: PromptKind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptKind {
+    Find,
+}
+
+impl Prompt {
+    pub fn new(kind: PromptKind) -> Self {
+        Self { kind, text: String::new() }
+    }
+}
+
+impl PromptKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Find => "検索: ",
+        }
+    }
+}

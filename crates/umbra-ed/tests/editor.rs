@@ -174,3 +174,33 @@ fn undo_history_is_bounded() {
     assert!(!ed.undo());
     assert_eq!(ed.text(), "一二");
 }
+
+#[test]
+fn finds_forward_and_backward_and_wraps() {
+    let mut ed = Editor::new("猫と犬と猫と鳥");
+    let mut find = |from, backward| {
+        let f = ed.find("猫", from, backward).unwrap();
+        assert_eq!(ed.cursor(), f.at);
+        (f.at, f.number, f.total, f.wrapped)
+    };
+    assert_eq!(find(0, false), (0, 1, 2, false));
+    assert_eq!(find(1, false), (12, 2, 2, false));
+    assert_eq!(find(13, false), (0, 1, 2, true));
+    assert_eq!(find(0, true), (12, 2, 2, true));
+    assert_eq!(find(12, true), (0, 1, 2, false));
+    assert_eq!(ed.find("魚", 0, false), None);
+
+    // 見つけた語は、カーソルが動くまで反転する
+    ed.find("犬", 0, false);
+    let reversed = |ed: &mut Editor| {
+        let s = screen(ed);
+        s.editor.row(0).iter().filter(|c| c.style == Style::Reverse).count()
+    };
+    assert_eq!(reversed(&mut ed), 2);
+    ed.right();
+    assert_eq!(reversed(&mut ed), 0);
+    ed.set_cursor(100);
+    assert_eq!(ed.cursor(), 21);
+    ed.set_cursor(4);
+    assert_eq!(ed.cursor(), 3);
+}

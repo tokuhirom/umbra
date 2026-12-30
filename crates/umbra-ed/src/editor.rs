@@ -23,6 +23,17 @@ impl Edit {
     }
 }
 
+/// [`Editor::find`] で見つけたもの。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Found {
+    pub at: usize,
+    /// 何番目か。1 から数える。
+    pub number: usize,
+    pub total: usize,
+    /// 端まで探して、反対の端から続けた。
+    pub wrapped: bool,
+}
+
 pub struct Editor {
     buffer: GapBuffer,
     cursor: usize,
@@ -37,6 +48,8 @@ pub struct Editor {
     /// 次の 1 文字入力を直前の Undo 単位にまとめてよいか。
     coalesce: bool,
     modified: bool,
+    /// 反転して見せる範囲。カーソルが動くと消える。
+    highlight: Option<(usize, usize)>,
 }
 
 impl Editor {
@@ -52,6 +65,7 @@ impl Editor {
             redo: Vec::new(),
             coalesce: false,
             modified: false,
+            highlight: None,
         }
     }
 
@@ -78,6 +92,43 @@ impl Editor {
 
     pub fn mark_saved(&mut self) {
         self.modified = false;
+    }
+
+    /// カーソルを `pos` に置く。本文の外や文字の途中なら、手前の文字境界に寄せる。
+    pub fn set_cursor(&mut self, pos: usize) {
+        self.move_to(self.floor_boundary(pos));
+    }
+
+    /// `from` 以降で最初 (`backward` なら `from` より前で最後) の `query` へカーソルを動かし、反転する。
+    ///
+    /// 端まで行ったら反対の端から続ける。どこにもなければ何も変えない。
+    pub fn find(&mut self, query: &str, from: usize, backward: bool) -> Option<Found> {
+        let (mut total, mut before) = (0, 0);
+        let (mut first, mut last_before, mut next, mut last) = (None, None, None, None);
+        for at in self.buffer.matches(query) {
+            total += 1;
+            first = first.or(Some(at));
+            last = Some(at);
+            if at < from {
+                before = total;
+                last_before = Some(at);
+            } else {
+                next = next.or(Some(at));
+            }
+        }
+        let (inside, outside) = if backward {
+            (last_before.map(|at| (at, before)), last.map(|at| (at, total)))
+        } else {
+            (next.map(|at| (at, before + 1)), first.map(|at| (at, 1)))
+        };
+        let (at, number) = inside.or(outside)?;
+        self.move_to(at);
+        self.highlight = Some((at, at + query.len()));
+        Some(Found { at, number, total, wrapped: inside.is_none() })
+    }
+
+    pub fn clear_highlight(&mut self) {
+        self.highlight = None;
     }
 
     /// カーソル位置に挿入する。続けて打った 1 文字ずつの入力は 1 回の Undo で戻る。
@@ -161,6 +212,7 @@ impl Editor {
         self.cursor = pos;
         self.goal_col = None;
         self.coalesce = false;
+        self.highlight = None;
     }
 
     pub fn left(&mut self) {
@@ -262,12 +314,17 @@ impl Editor {
         Some(self.row_at(next))
     }
 
+    fn floor_boundary(&self, pos: usize) -> usize {
+        let mut pos = pos.min(self.buffer.len());
+        while !self.buffer.is_boundary(pos) {
+            pos -= 1;
+        }
+        pos
+    }
+
     /// 画面に出す行。カーソルが収まるように先頭行を最小限だけ動かす。
     fn visible_rows(&mut self) -> Vec<Row> {
-        let mut top = self.top.min(self.buffer.len());
-        while !self.buffer.is_boundary(top) {
-            top -= 1;
-        }
+        let top = self.floor_boundary(self.top);
         let cursor_row = self.row_at(self.cursor);
         let mut first = self.row_at(top);
         if cursor_row.start < first.start {
@@ -314,7 +371,9 @@ impl Editor {
                 if pos >= row.end {
                     break;
                 }
-                col = grid.put(y, col, c, Style::Normal);
+                let highlighted = self.highlight.is_some_and(|(s, e)| (s..e).contains(&pos));
+                let style = if highlighted { Style::Reverse } else { Style::Normal };
+                col = grid.put(y, col, c, style);
             }
             if self.cursor == self.buffer.len() && cursor_row == Some(y) {
                 grid.set_caret(y, col);

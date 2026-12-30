@@ -7,6 +7,7 @@ mod app;
 mod frame;
 mod keymap;
 mod options;
+mod prompt;
 mod script;
 
 pub use app::{App, Effect};

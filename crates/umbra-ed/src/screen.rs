@@ -96,6 +96,10 @@ impl<const ROWS: usize> Grid<ROWS> {
         self.caret = Some((row, col));
     }
 
+    pub fn hide_caret(&mut self) {
+        self.caret = None;
+    }
+
     pub fn caret(&self) -> Option<(usize, usize)> {
         self.caret
     }

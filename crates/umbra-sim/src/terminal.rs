@@ -14,10 +14,12 @@ pub fn run(mut session: Session) -> io::Result<()> {
     let mut status = session.describe(&dirty);
     loop {
         let mut out = format!("\x1b[H{}\r\n{status}\x1b[K", draw(&session.app, "\r\n", true));
-        match session.app.screen().editor.caret() {
-            // ステータス行と罫線の下、1 始まり
-            Some((row, col)) => {
-                out += &format!("\x1b[{};{}H\x1b[?25h", row + 3, col.min(COLS - 1) + 1);
+        let screen = session.app.screen();
+        // 1 始まり。本文はステータス行と罫線の下
+        let prompt = screen.status.caret().map(|(_, col)| (1, col));
+        match prompt.or(screen.editor.caret().map(|(row, col)| (row + 3, col))) {
+            Some((y, col)) => {
+                out += &format!("\x1b[{y};{}H\x1b[?25h", col.min(COLS - 1) + 1);
             }
             None => out += "\x1b[?25l",
         }
