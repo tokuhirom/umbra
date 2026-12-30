@@ -1,8 +1,11 @@
 // 画面と、辞書の取得、文章の保存を受け持つ。変換と描画は umbra_web.wasm の中。
 
+import { mountKeyboard } from "./keyboard.js";
+
 const SIZE = 320;
 const TEXT_KEY = "umbra:text";
 const SETTINGS_KEY = "umbra:settings";
+const KEYBOARD_KEY = "umbra:keyboard";
 const DICTS = [
   { file: "2000000-512.umd", label: "2MB" },
   { file: "6500000-512.umd", label: "6.5MB" },
@@ -150,7 +153,7 @@ async function applySettings() {
   const mine = ++choice;
   $("margin-field").hidden = $("method").value !== "open";
   $("phrases-field").hidden = $("method").value !== "longest";
-  canvas.style.width = `${SIZE * $("scale").value}px`;
+  canvas.style.setProperty("--width", `${SIZE * $("scale").value}px`);
   store(SETTINGS_KEY, JSON.stringify(Object.fromEntries(settings.map((e) => [e.id, e.value]))));
 
   if (!settings.every((e) => e.checkValidity() && e.value !== "")) {
@@ -203,24 +206,45 @@ function onKey(event) {
     $("status").textContent = "PC の日本語入力をオフにしてください";
     return;
   }
-  let key = event.key;
-  if (event.ctrlKey && event.code === "Space") key = "F1";
-  else if (event.ctrlKey || event.metaKey || event.altKey) return;
-  if (!KEYS.has(key) && !/^[ -~]$/.test(key)) return;
-  event.preventDefault();
+  if (event.metaKey || event.altKey) return;
+  const key = event.code === "Space" ? " " : event.key;
+  if (press(key, event.shiftKey, event.ctrlKey)) event.preventDefault();
+}
+
+/** キーを 1 つ処理する。使わないキーなら偽を返す。 */
+function press(key, shift, ctrl) {
+  if (ctrl) {
+    if (key !== " ") return false;
+    key = "F1";
+  }
+  if (!KEYS.has(key) && !/^[ -~]$/.test(key)) return false;
 
   if (key === "F2" || key === "F3") {
     const select = $(key === "F2" ? "method" : "dict");
     select.selectedIndex = (select.selectedIndex + 1) % select.length;
     applySettings();
-    return;
+    return true;
   }
   const start = performance.now();
   send(key);
-  if (wasm.umbra_key(event.shiftKey)) wasm.umbra_saved(saveText());
+  if (wasm.umbra_key(shift)) wasm.umbra_saved(saveText());
   else saveTimer ||= setTimeout(saveText, 500);
   draw();
   showTime(start);
+  return true;
+}
+
+/** 画面のキーボードは、指で操作する端末では初めから出す。 */
+function setUpKeyboard() {
+  const shown = $("keyboard-shown");
+  const saved = load(KEYBOARD_KEY);
+  shown.checked = saved === null ? matchMedia("(hover: none) and (pointer: coarse)").matches : saved === "1";
+  const apply = () => document.body.classList.toggle("with-keyboard", shown.checked);
+  shown.addEventListener("change", () => {
+    store(KEYBOARD_KEY, shown.checked ? "1" : "0");
+    apply();
+  });
+  apply();
 }
 
 /** 1 回目で確かめ、続けて押したときだけ消す。 */
@@ -264,6 +288,7 @@ function onDownload() {
 
 async function start() {
   restoreSettings();
+  setUpKeyboard();
   const module = await fetchBytes("umbra_web.wasm");
   wasm = (await WebAssembly.instantiate(module)).instance.exports;
   ownsText = await claimText();
@@ -274,6 +299,7 @@ async function start() {
   await applySettings();
 
   canvas.addEventListener("keydown", onKey);
+  mountKeyboard($("keyboard"), press);
   for (const element of settings) element.addEventListener("change", applySettings);
   $("copy").addEventListener("click", onCopy);
   $("clear").addEventListener("click", onClear);

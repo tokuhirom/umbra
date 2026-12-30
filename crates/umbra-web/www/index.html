@@ -6,17 +6,19 @@
 <!-- 自分の場所以外とは通信できないようにする -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src data:">
 <title>Umbra Web版</title>
-<meta name="claude:search" content="ポメラ風の執筆専用端末 Umbra の画面を、そのままブラウザで動かすシミュレータ。ローマ字で打って日本語に変換し、文章を書ける。辞書の大きさと変換方式を切り替えて比べられる。">
+<meta name="claude:search" content="ポメラ風の執筆専用端末 Umbra の画面を、そのままブラウザで動かすシミュレータ。ローマ字で打って日本語に変換し、文章を書ける。スマホでは画面のキーボードで打てる。辞書の大きさと変換方式を切り替えて比べられる。">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <main>
   <h1>Umbra</h1>
-  <canvas id="screen" width="320" height="320" tabindex="0" aria-label="Umbra の画面。ここにキーボードで入力する"></canvas>
-  <p id="status" role="status">読み込んでいます</p>
+  <div id="device">
+    <canvas id="screen" width="320" height="320" tabindex="0" aria-label="Umbra の画面。ここにキーボードで入力する"></canvas>
+    <p id="status" role="status">読み込んでいます</p>
+    <div id="keyboard" role="group" aria-label="画面のキーボード"></div>
+  </div>
   <p id="warning" role="alert" hidden></p>
-  <p class="touch">入力にはキーボードが要ります。画面のキーボードには対応していません。</p>
 
   <div class="controls">
     <label><span>辞書 <kbd>F3</kbd></span>
@@ -35,7 +37,7 @@
     <label id="phrases-field" hidden>N
       <input id="phrases" type="number" min="1" max="9" value="4">
     </label>
-    <label>拡大
+    <label id="scale-field">拡大
       <select id="scale">
         <option value="1">1 倍</option>
         <option value="2" selected>2 倍</option>
@@ -45,13 +47,14 @@
   </div>
 
   <div class="controls">
+    <label class="check"><input id="keyboard-shown" type="checkbox"> 画面のキーボード</label>
     <button id="copy" type="button">文章をコピー</button>
     <button id="download" type="button">ファイルに保存</button>
     <button id="clear" type="button">すべて消す</button>
   </div>
 
   <h2>打ち方</h2>
-  <p>PC の日本語入力はオフにして、ローマ字で打ちます。</p>
+  <p>ローマ字で打ちます。PC のキーボードで打つときは、PC の日本語入力をオフにしてください。画面のキーボードの <kbd>Shift</kbd> は、押したままでも、先に 1 回押しておいても効きます。</p>
   <dl>
     <div><dt><kbd>Space</kbd></dt><dd>変換、次の候補</dd></div>
     <div><dt><kbd>Enter</kbd></dt><dd>確定</dd></div>
