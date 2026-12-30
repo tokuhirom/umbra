@@ -169,3 +169,13 @@ fn switching_the_converter_reconverts_the_same_reading() {
     app.set_converter(Box::new(LatticeConverter::new(MockDictionary)));
     assert_eq!(app.ime().preedit(), "わたしのなまえ");
 }
+
+#[test]
+fn rest_of_a_long_reading_can_be_converted_next() {
+    let mut app = app("");
+    press(&mut app, &("kyouha".repeat(15) + "<space><enter>"));
+    let rest = dock(&app, 0);
+    assert!(!rest.is_empty() && "きょうは".repeat(15).ends_with(&rest), "{rest}");
+    press(&mut app, "<space><enter>");
+    assert_eq!(app.editor().text(), "今日は".repeat(15));
+}

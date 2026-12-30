@@ -16,5 +16,5 @@ mod romaji;
 
 pub use convert::{Converter, LatticeConverter, Segment};
 pub use dict::{Dictionary, Word};
-pub use engine::{Action, Ime, Mode, Response, State};
+pub use engine::{Action, Ime, MAX_CONVERT_CHARS, Mode, Response, State};
 pub use longest::LongestMatchConverter;
