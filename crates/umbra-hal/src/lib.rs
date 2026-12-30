@@ -49,18 +49,60 @@ pub trait Display {
     ) -> Result<(), Self::Error>;
 }
 
-/// SD カード上のファイル。
+/// ファイルの大きさと更新の目印。前と違えば、ほかで書き換えられている。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stat {
+    pub len: u64,
+    /// 更新日時など、書き換えると変わる値。
+    pub modified: u64,
+}
+
+/// 原稿の保管フォルダ。パスは保管フォルダからの相対で、`/` で区切る。
 pub trait Storage {
     type Error;
+
+    /// ファイルがなければ `None`。
+    fn stat(&mut self, path: &str) -> Result<Option<Stat>, Self::Error>;
+
+    /// `dir` の直下にあるものを (名前, フォルダか) で順に渡す。順番は決まっていない。
+    /// 保管フォルダそのものは空文字列で表す。
+    fn list(&mut self, dir: &str, each: &mut dyn FnMut(&str, bool)) -> Result<(), Self::Error>;
 
     /// `offset` から読み、読めたバイト数を返す。ファイル末尾では 0。
     fn read(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, Self::Error>;
 
+    /// 空のファイルを作る。同じ名前のものがすでにあれば、触らずに偽を返す。
+    fn create(&mut self, path: &str) -> Result<bool, Self::Error>;
+
     /// 末尾に追記し、カードに書き終えてから戻る。
     fn append(&mut self, path: &str, data: &[u8]) -> Result<(), Self::Error>;
 
-    /// 内容を丸ごと置き換える。途中で電源が落ちても元の内容か新しい内容のどちらかが残ること。
+    /// 内容を丸ごと置き換え、カードに書き終えてから戻る。ファイルや途中のフォルダがなければ作る。
+    /// 途中で電源が落ちても元の内容か新しい内容のどちらかが残ること。
     fn replace(&mut self, path: &str, data: &[&[u8]]) -> Result<(), Self::Error>;
+}
+
+/// フォルダを持たない保管場所のための [`Storage::list`]。`paths` は並べ替えてあること。
+pub fn list_paths<'a>(
+    paths: impl Iterator<Item = &'a str>,
+    dir: &str,
+    each: &mut dyn FnMut(&str, bool),
+) {
+    let mut last_folder = None;
+    for path in paths {
+        let rest = match dir {
+            "" => Some(path),
+            _ => path.strip_prefix(dir).and_then(|p| p.strip_prefix('/')),
+        };
+        match rest.map(|rest| rest.split_once('/').ok_or(rest)) {
+            Some(Ok((folder, _))) if last_folder != Some(folder) => {
+                last_folder = Some(folder);
+                each(folder, true);
+            }
+            Some(Err(name)) => each(name, false),
+            _ => {}
+        }
+    }
 }
 
 /// 接続済みの BLE GATT リンク。

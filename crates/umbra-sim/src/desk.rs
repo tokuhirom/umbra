@@ -1,0 +1,179 @@
+use std::time::Duration;
+
+use umbra_files::{CreateError, NameError, OpenError, Shelf};
+use umbra_hal::{KeyEvent, Storage};
+use umbra_ime::Converter;
+
+use crate::{App, Effect};
+
+/// 書き換えてから自動で保存するまでの時間。電源が切れたときに失う長さの上限になる。
+pub const AUTOSAVE_AFTER: Duration = Duration::from_secs(5);
+
+/// アプリに保管フォルダをつなぎ、保存と切り替えを行う。
+///
+/// 書き換えた本文は、保存できるまで手放さない。
+pub struct Desk<C, S> {
+    pub app: App<C>,
+    shelf: Shelf<S>,
+    /// 保存していない変更に気付いた時刻。
+    modified_at: Option<Duration>,
+}
+
+impl<C: Converter, S: Storage> Desk<C, S> {
+    /// 前回の続きを開く。なければ、名前のない空の文章で始める。
+    pub fn resume(storage: S, converter: C) -> Self {
+        let mut shelf = Shelf::new(storage);
+        let document = shelf.resume();
+        let mut desk = Self::with_shelf(shelf, converter);
+        if let Some(document) = document {
+            desk.app.open(document);
+        }
+        desk
+    }
+
+    /// `path` を開く。まだなければ、その名前の空の文章で始める。
+    pub fn open(storage: S, converter: C, path: &str) -> Result<Self, String> {
+        let mut shelf = Shelf::new(storage);
+        let document = match shelf.open(path) {
+            Ok(document) => Some(document),
+            Err(OpenError::Missing) => {
+                shelf.open_new(path);
+                None
+            }
+            Err(e) => return Err(open_error(&e)),
+        };
+        let mut desk = Self::with_shelf(shelf, converter);
+        if let Some(document) = document {
+            desk.app.open(document);
+        }
+        Ok(desk)
+    }
+
+    /// 名前のない空の文章で始める。
+    pub fn blank(storage: S, converter: C) -> Self {
+        Self::with_shelf(Shelf::new(storage), converter)
+    }
+
+    fn with_shelf(shelf: Shelf<S>, converter: C) -> Self {
+        Self { app: App::new(shelf.path(), "", converter), shelf, modified_at: None }
+    }
+
+    pub fn storage(&mut self) -> &mut S {
+        self.shelf.storage()
+    }
+
+    /// 終了するなら真を返す。
+    pub fn handle(&mut self, event: KeyEvent) -> bool {
+        match self.app.handle(event) {
+            None => {}
+            Some(Effect::Sync) => self.app.notify("同期はまだ使えません"),
+            Some(Effect::Save) => {
+                if self.save() && self.app.notice().is_none() {
+                    self.app.notify("保存しました");
+                }
+                self.shelf.remember(self.app.editor().cursor());
+            }
+            Some(Effect::Quit) => {
+                if self.close() {
+                    return true;
+                }
+                self.app.warn_unsaved();
+            }
+            Some(Effect::QuitWithoutSaving) => return true,
+            Some(Effect::List(dir)) => self.list(&dir),
+            Some(Effect::Open(path)) => self.switch(&path),
+            Some(Effect::Create { dir, name }) => self.create(&dir, &name),
+        }
+        false
+    }
+
+    /// 打っていない間も、ときどき呼ぶ。`now` は任意の起点からの時間。保存を試みたら真を返す。
+    pub fn tick(&mut self, now: Duration) -> bool {
+        if !self.app.editor().is_modified() {
+            self.modified_at = None;
+            return false;
+        }
+        let since = *self.modified_at.get_or_insert(now);
+        if now.saturating_sub(since) < AUTOSAVE_AFTER {
+            return false;
+        }
+        // 失敗しても、また同じだけ待ってから試す
+        self.modified_at = None;
+        self.save();
+        true
+    }
+
+    /// 書き換えていれば保存する。保存していない変更が残れば偽を返す。
+    pub fn save(&mut self) -> bool {
+        if !self.app.editor().is_modified() {
+            return true;
+        }
+        let result = self.shelf.save(self.app.editor().buffer());
+        if result.is_err() {
+            self.app.notify("保存できません。文章は開いたままです");
+            return false;
+        }
+        let old = self.app.path().to_owned();
+        self.app.mark_saved(self.shelf.path());
+        if !old.is_empty() && old != self.shelf.path() {
+            self.app.notify("ほかで変更あり。別の名前で保存しました");
+        }
+        true
+    }
+
+    /// 終わる前に、文章とカーソルの位置を保存する。文章を保存できなければ偽を返す。
+    pub fn close(&mut self) -> bool {
+        let saved = self.save();
+        self.shelf.remember(self.app.editor().cursor());
+        saved
+    }
+
+    fn list(&mut self, dir: &str) {
+        let from = self.app.picker().map_or(self.app.path(), |p| p.dir()).to_owned();
+        match self.shelf.list(dir, &from) {
+            Ok(picker) => self.app.show_files(picker),
+            Err(_) => self.app.notify("一覧を読めません"),
+        }
+    }
+
+    fn switch(&mut self, path: &str) {
+        if !self.close() {
+            return;
+        }
+        match self.shelf.open(path) {
+            Ok(document) => {
+                self.app.open(document);
+                self.shelf.remember(self.app.editor().cursor());
+            }
+            Err(e) => self.app.notify(&open_error(&e)),
+        }
+    }
+
+    fn create(&mut self, dir: &str, name: &str) {
+        if !self.save() {
+            return;
+        }
+        match self.shelf.create(dir, name) {
+            Ok(path) => self.switch(&path),
+            Err(CreateError::Exists) => self.app.notify("同じ名前のファイルがあります"),
+            Err(CreateError::Name(NameError::Forbidden(c))) => {
+                self.app.notify(&format!("名前に使えない文字です: {c}"));
+            }
+            Err(CreateError::Name(NameError::LeadingDot)) => {
+                self.app.notify("「.」で始まる名前は使えません");
+            }
+            Err(CreateError::Name(NameError::TooLong)) => self.app.notify("名前が長すぎます"),
+            Err(CreateError::Storage(_)) => self.app.notify("ファイルを作れません"),
+        }
+    }
+}
+
+fn open_error<E>(error: &OpenError<E>) -> String {
+    match error {
+        OpenError::Missing => "ファイルが見つかりません",
+        OpenError::NotText => "UTF-8 の文章ではないので開けません",
+        OpenError::TooLarge => "大きすぎて開けません (128KB まで)",
+        OpenError::Incomplete | OpenError::Storage(_) => "ファイルを読めません",
+    }
+    .into()
+}

@@ -2,13 +2,18 @@ use umbra_hal::{Key, KeyEvent};
 use umbra_ime::Converter;
 use umbra_ime::image::ImageDictionary;
 use umbra_ime::mock::MockDictionary;
-use umbra_sim::{App, Effect, Frame, Method};
+use umbra_sim::{Desk, Frame, Method};
+
+#[cfg(target_family = "wasm")]
+use crate::local::LocalStorage as Store;
+#[cfg(not(target_family = "wasm"))]
+use umbra_files::MemoryStorage as Store;
 
 /// 終了まで置いたままにする辞書。実機の Flash と同じ扱い。
 type Dict = ImageDictionary<'static, &'static [u8]>;
 
 pub struct Web {
-    app: App<Box<dyn Converter>>,
+    desk: Desk<Box<dyn Converter>, Store>,
     frame: Frame,
     /// canvas に渡す形 (メモリ上で R、G、B、A の順) の画素。
     rgba: Vec<u8>,
@@ -21,19 +26,19 @@ pub struct Web {
 impl Web {
     pub fn new() -> Self {
         let method = Method::default();
-        let mut app = App::new(NAME, "", method.with(MockDictionary));
-        app.refresh();
-        let frame = Frame::new(app.screen());
-        let mut web = Self { app, frame, rgba: Vec::new(), dicts: Vec::new(), dict: None, method };
+        let mut desk = Desk::resume(Store::default(), method.with(MockDictionary));
+        desk.app.refresh();
+        let frame = Frame::new(desk.app.screen());
+        let mut web = Self { desk, frame, rgba: Vec::new(), dicts: Vec::new(), dict: None, method };
         web.refresh();
         web
     }
 
-    /// 選んである辞書と方式のまま、`text` を開き直す。
-    pub fn open(&mut self, text: &str) {
-        self.app = App::new(NAME, text, self.converter());
-        self.app.refresh();
-        self.frame = Frame::new(self.app.screen());
+    /// 選んである辞書と方式のまま、保存してあるものを読み直して前回の続きを開く。
+    pub fn resume(&mut self) {
+        self.desk = Desk::resume(std::mem::take(self.desk.storage()), self.converter());
+        self.desk.app.refresh();
+        self.frame = Frame::new(self.desk.app.screen());
         self.refresh();
     }
 
@@ -51,36 +56,36 @@ impl Web {
         };
         self.dict = Some(dict);
         self.method = method;
-        self.app.set_converter(self.converter());
+        self.desk.app.set_converter(self.converter());
         self.refresh();
         true
     }
 
-    /// ブラウザの `KeyboardEvent.key` を受け取る。文章を保存する操作なら真を返す。
-    pub fn key(&mut self, name: &str, shift: bool) -> bool {
-        let Some(key) = parse_key(name) else { return false };
-        let effect = self.app.handle(KeyEvent { key, shift });
-        match effect {
-            Some(Effect::Sync) => self.app.notify("同期はまだ使えません"),
-            Some(Effect::Quit) => self.app.notify("タブを閉じて終了 (文章は残ります)"),
-            Some(Effect::Save) | None => {}
+    /// ブラウザの `KeyboardEvent.key` を受け取る。
+    pub fn key(&mut self, name: &str, shift: bool) {
+        let Some(key) = parse_key(name) else { return };
+        if self.desk.handle(KeyEvent { key, shift }) {
+            self.desk.app.notify("タブを閉じて終了");
         }
         self.refresh();
-        effect == Some(Effect::Save)
     }
 
-    /// 保存の結果を画面に出す。
-    pub fn saved(&mut self, ok: bool) {
-        if ok {
-            self.app.mark_saved();
-        } else {
-            self.app.notify("保存できませんでした");
-        }
+    pub fn autosave(&mut self) {
+        self.desk.save();
+        self.refresh();
+    }
+
+    pub fn suspend(&mut self) {
+        self.desk.close();
         self.refresh();
     }
 
     pub fn text(&self) -> String {
-        self.app.editor().text()
+        self.desk.app.editor().text()
+    }
+
+    pub fn name(&self) -> String {
+        umbra_files::file_name(self.desk.app.path()).into()
     }
 
     pub fn rgba(&self) -> &[u8] {
@@ -97,8 +102,8 @@ impl Web {
     }
 
     fn refresh(&mut self) {
-        let dirty = self.app.refresh();
-        self.frame.paint(self.app.screen(), &dirty);
+        let dirty = self.desk.app.refresh();
+        self.frame.paint(self.desk.app.screen(), &dirty);
         self.rgba.clear();
         for pixel in self.frame.pixels() {
             let [_, r, g, b] = pixel.to_be_bytes();
@@ -106,8 +111,6 @@ impl Web {
         }
     }
 }
-
-const NAME: &str = "memo.md";
 
 fn parse_key(name: &str) -> Option<Key> {
     let mut chars = name.chars();
@@ -138,31 +141,32 @@ mod tests {
 
     fn type_keys(web: &mut Web, text: &str) {
         for c in text.chars() {
-            assert!(!web.key(&c.to_string(), false));
+            web.key(&c.to_string(), false);
         }
     }
 
     #[test]
     fn converts_and_saves() {
         let mut web = Web::new();
-        web.open("前の文章。");
+        web.desk.storage().put("memo.md", "前の文章。");
+        web.desk.storage().put(".umbra/recent", "0\tmemo.md\n");
+        web.resume();
+        assert_eq!((web.name().as_str(), web.text().as_str()), ("memo.md", "前の文章。"));
         web.key("End", false);
         let before = web.rgba().to_vec();
         type_keys(&mut web, "watashinonamae ");
         assert_ne!(web.rgba(), before);
         web.key("Enter", false);
-        assert_eq!(web.text(), "前の文章。私の名前");
-        web.key("Escape", false);
-        assert!(web.key("s", false));
-        web.saved(true);
-        assert!(!web.app.editor().is_modified());
+        web.autosave();
+        let saved = web.desk.storage().get("memo.md").unwrap();
+        assert_eq!(saved, "前の文章。私の名前".as_bytes());
     }
 
     #[test]
     fn ignores_keys_it_does_not_know() {
         let mut web = Web::new();
         for name in ["", "Shift", "Process", "Dead", "あ", "F5"] {
-            assert!(!web.key(name, false), "{name}");
+            web.key(name, false);
         }
         assert_eq!(web.text(), "");
     }

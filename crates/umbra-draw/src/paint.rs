@@ -78,22 +78,24 @@ impl<'a> Line<'a> {
         };
         if y < STATUS_HEIGHT {
             let (row, glyph_row) = split(y, STATUS_HEIGHT);
-            Self { cells: screen.status.row(row), caret: None, glyph_row, background: theme.bar }
+            let caret = caret_x(screen.status.caret(), row);
+            Self { cells: screen.status.row(row), caret, glyph_row, background: theme.bar }
         } else if y < DOCK_TOP {
             let (row, glyph_row) = split(y - STATUS_HEIGHT, EDITOR_HEIGHT / EDITOR_ROWS as u16);
-            let caret = screen.editor.caret().filter(|c| c.0 == row);
-            Self {
-                cells: screen.editor.row(row),
-                // 行がいっぱいのときは右端の内側に出す
-                caret: caret.map(|(_, col)| (col * CELL).min(COLS * CELL - CARET_WIDTH)),
-                glyph_row,
-                background: theme.background,
-            }
+            let caret = caret_x(screen.editor.caret(), row);
+            Self { cells: screen.editor.row(row), caret, glyph_row, background: theme.background }
         } else {
             let (row, glyph_row) = split(y - DOCK_TOP, DOCK_HEIGHT / DOCK_ROWS as u16);
-            Self { cells: screen.dock.row(row), caret: None, glyph_row, background: theme.bar }
+            let caret = caret_x(screen.dock.caret(), row);
+            Self { cells: screen.dock.row(row), caret, glyph_row, background: theme.bar }
         }
     }
+}
+
+/// カーソルが `row` にあれば、その x 座標。行がいっぱいのときは右端の内側に出す。
+fn caret_x(caret: Option<(usize, usize)>, row: usize) -> Option<usize> {
+    let (_, col) = caret.filter(|c| c.0 == row)?;
+    Some((col * CELL).min(COLS * CELL - CARET_WIDTH))
 }
 
 /// `x0` から `out` の長さぶんの画素を作る。

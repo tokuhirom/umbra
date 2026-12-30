@@ -14,8 +14,11 @@ pub struct GapBuffer {
 impl GapBuffer {
     const MIN_GAP: usize = 256;
 
-    pub fn new(text: &str) -> Self {
-        Self { data: text.as_bytes().to_vec(), gap_start: text.len(), gap_end: text.len() }
+    /// `String` を渡せば複製せずに使う。
+    pub fn new(text: impl Into<String>) -> Self {
+        let data = text.into().into_bytes();
+        let end = data.len();
+        Self { data, gap_start: end, gap_end: end }
     }
 
     pub fn len(&self) -> usize {
@@ -91,6 +94,23 @@ impl GapBuffer {
         (&self.data[..self.gap_start], &self.data[self.gap_end..])
     }
 
+    /// `query` が現れる位置。重なるものは先頭側だけを数え、ASCII の大文字と小文字は区別しない。
+    pub fn matches<'a>(&'a self, query: &'a str) -> impl Iterator<Item = usize> + 'a {
+        let query = query.as_bytes();
+        let mut at = 0;
+        core::iter::from_fn(move || {
+            while !query.is_empty() && at + query.len() <= self.len() {
+                let start = at;
+                if query.iter().zip(at..).all(|(b, i)| b.eq_ignore_ascii_case(&self.byte(i))) {
+                    at += query.len();
+                    return Some(start);
+                }
+                at += 1;
+            }
+            None
+        })
+    }
+
     fn byte(&self, at: usize) -> u8 {
         let gap = self.gap_end - self.gap_start;
         self.data[if at < self.gap_start { at } else { at + gap }]
@@ -154,6 +174,19 @@ mod tests {
             b.insert(3, "あ");
         }
         assert_eq!(text(&b), ["始", &"あ".repeat(1000), "終"].concat());
+    }
+
+    #[test]
+    fn finds_matches_across_the_gap() {
+        let mut b = GapBuffer::new("猫とNekoと子猫");
+        b.insert(9, "");
+        let find = |q: &str| b.matches(q).collect::<Vec<_>>();
+        assert_eq!(find("猫"), [0, 16]);
+        assert_eq!(find("nEKO"), [6]);
+        assert_eq!(find("子猫"), [13]);
+        assert_eq!(find(""), []);
+        assert_eq!(find("猫とNekoと子猫。"), []);
+        assert_eq!(GapBuffer::new("ああああ").matches("ああ").collect::<Vec<_>>(), [0, 6]);
     }
 
     #[test]

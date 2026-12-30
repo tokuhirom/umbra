@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 unsafe_code = "deny"
 
 [dependencies]
+umbra-files.workspace = true
 umbra-hal.workspace = true
 umbra-ime.workspace = true
 umbra-sim.workspace = true

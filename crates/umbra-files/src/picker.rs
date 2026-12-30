@@ -1,0 +1,103 @@
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use umbra_ed::{DOCK_ROWS, EDITOR_ROWS, Grid, Style};
+use umbra_hal::{Key, KeyEvent};
+
+use crate::name::{join, parent};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    pub folder: bool,
+}
+
+/// 一覧で選んだこと。パスは保管フォルダからの相対。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Picked {
+    File(String),
+    Folder(String),
+    /// このフォルダに新しく作る。
+    New,
+    Close,
+}
+
+/// 本文の場所に出すファイルの一覧。1 画面に 1 つのフォルダを出す。
+pub struct Picker {
+    dir: String,
+    entries: Vec<Entry>,
+    selected: usize,
+    top: usize,
+    truncated: bool,
+}
+
+impl Picker {
+    pub(crate) fn new(dir: &str, entries: Vec<Entry>, selected: usize, truncated: bool) -> Self {
+        Self { dir: dir.into(), entries, selected, top: 0, truncated }
+    }
+
+    /// 保管フォルダの直下なら空。
+    pub fn dir(&self) -> &str {
+        &self.dir
+    }
+
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    pub fn selected(&self) -> Option<&Entry> {
+        self.entries.get(self.selected)
+    }
+
+    pub fn handle(&mut self, event: KeyEvent) -> Option<Picked> {
+        let step = if event.shift { EDITOR_ROWS - 1 } else { 1 };
+        let last = self.entries.len().saturating_sub(1);
+        match event.key {
+            Key::Up => self.selected = self.selected.saturating_sub(step),
+            Key::Down => self.selected = (self.selected + step).min(last),
+            Key::Home => self.selected = 0,
+            Key::End => self.selected = last,
+            Key::Enter | Key::Right => {
+                let entry = self.selected()?;
+                let path = join(&self.dir, &entry.name);
+                return Some(if entry.folder { Picked::Folder(path) } else { Picked::File(path) });
+            }
+            Key::Left | Key::Backspace if !self.dir.is_empty() => {
+                return Some(Picked::Folder(parent(&self.dir).into()));
+            }
+            Key::Char('n') => return Some(Picked::New),
+            Key::Esc => return Some(Picked::Close),
+            _ => {}
+        }
+        None
+    }
+
+    pub fn render(&mut self, grid: &mut Grid<EDITOR_ROWS>) {
+        self.top = self.top.clamp((self.selected + 1).saturating_sub(EDITOR_ROWS), self.selected);
+        for (row, entry) in self.entries[self.top..].iter().take(EDITOR_ROWS).enumerate() {
+            let selected = self.top + row == self.selected;
+            let style = if selected { Style::Reverse } else { Style::Normal };
+            let col = grid.put_str(row, 0, &entry.name, style);
+            if entry.folder {
+                grid.put(row, col, '/', style);
+            }
+        }
+        if self.entries.is_empty() {
+            grid.put_str(0, 0, "ファイルがありません", Style::Normal);
+        }
+    }
+
+    pub fn render_help(&self, grid: &mut Grid<DOCK_ROWS>) {
+        grid.put_str(0, 0, "↑↓:選ぶ Enter:開く n:新規 Esc:戻る", Style::Normal);
+        let mut col = 0;
+        if !self.entries.is_empty() {
+            let more = if self.truncated { "+ (多いので一部だけ)" } else { "" };
+            let count = format!("{}/{}{more} ", self.selected + 1, self.entries.len());
+            col = grid.put_str(1, 0, &count, Style::Normal);
+        }
+        if !self.dir.is_empty() {
+            grid.put_str(1, col, "←:上のフォルダ", Style::Normal);
+        }
+    }
+}

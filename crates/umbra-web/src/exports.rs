@@ -23,6 +23,11 @@ fn with_input<T>(f: impl FnOnce(&mut Web, &str) -> T) -> T {
     with(|web| f(web, &String::from_utf8_lossy(&input)))
 }
 
+#[cfg(target_family = "wasm")]
+pub(crate) fn take_input() -> Vec<u8> {
+    INPUT.take()
+}
+
 /// `len` バイトの入力を書き込む場所。
 #[unsafe(no_mangle)]
 pub extern "C" fn umbra_input(len: usize) -> *mut u8 {
@@ -32,10 +37,10 @@ pub extern "C" fn umbra_input(len: usize) -> *mut u8 {
     })
 }
 
-/// 入力の文章を開く。
+/// 保存してあるものを読み直し、前回の続きを開く。
 #[unsafe(no_mangle)]
-pub extern "C" fn umbra_open() {
-    with_input(Web::open);
+pub extern "C" fn umbra_resume() {
+    with(Web::resume);
 }
 
 /// 入力の辞書を加えて番号を返す。形式が違えば -1。
@@ -51,21 +56,37 @@ pub extern "C" fn umbra_choose(dict: usize) -> bool {
     with_input(|web, method| web.choose(dict, method))
 }
 
-/// 入力の `KeyboardEvent.key` を渡す。保存の操作なら真。
+/// 入力の `KeyboardEvent.key` を渡す。
 #[unsafe(no_mangle)]
-pub extern "C" fn umbra_key(shift: bool) -> bool {
-    with_input(|web, name| web.key(name, shift))
+pub extern "C" fn umbra_key(shift: bool) {
+    with_input(|web, name| web.key(name, shift));
 }
 
+/// 書き換えていれば保存する。
 #[unsafe(no_mangle)]
-pub extern "C" fn umbra_saved(ok: bool) {
-    with(|web| web.saved(ok));
+pub extern "C" fn umbra_autosave() {
+    with(Web::autosave);
+}
+
+/// ページを離れる前に、文章とカーソルの位置を保存する。
+#[unsafe(no_mangle)]
+pub extern "C" fn umbra_suspend() {
+    with(Web::suspend);
 }
 
 /// 本文を UTF-8 で用意し、長さを返す。場所は [`umbra_output`]。
 #[unsafe(no_mangle)]
 pub extern "C" fn umbra_text() -> usize {
-    let text = with(|web| web.text());
+    output(with(|web| web.text()))
+}
+
+/// 開いているファイルの名前を用意し、長さを返す。場所は [`umbra_output`]。
+#[unsafe(no_mangle)]
+pub extern "C" fn umbra_name() -> usize {
+    output(with(|web| web.name()))
+}
+
+fn output(text: String) -> usize {
     let len = text.len();
     OUTPUT.set(text.into_bytes());
     len

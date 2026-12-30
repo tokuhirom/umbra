@@ -8,27 +8,45 @@ use umbra_hal::{Key, KeyEvent};
 
 use crate::session::{Session, SimApp};
 
-pub fn run(mut session: Session) -> io::Result<()> {
-    let _raw = RawMode::enter()?;
-    let dirty = session.app.refresh();
+pub fn run(mut session: Session) -> Result<(), String> {
+    let raw = RawMode::enter().map_err(|e| e.to_string())?;
+    let result = run_raw(&mut session);
+    // 残した場所や文章が読めるよう、端末を元に戻してから知らせる
+    drop(raw);
+    session.close()?;
+    result.map_err(|e| e.to_string())
+}
+
+fn run_raw(session: &mut Session) -> io::Result<()> {
+    let dirty = session.app().refresh();
     let mut status = session.describe(&dirty);
     loop {
-        let mut out = format!("\x1b[H{}\r\n{status}\x1b[K", draw(&session.app, "\r\n", true));
-        match session.app.screen().editor.caret() {
-            // ステータス行と罫線の下、1 始まり
-            Some((row, col)) => {
-                out += &format!("\x1b[{};{}H\x1b[?25h", row + 3, col.min(COLS - 1) + 1);
+        let app = session.app();
+        let mut out = format!("\x1b[H{}\r\n{status}\x1b[K", draw(app, "\r\n", true));
+        let screen = app.screen();
+        // 1 始まり。本文はステータス行と罫線の下
+        let prompt = screen.status.caret().map(|(_, col)| (1, col));
+        match prompt.or(screen.editor.caret().map(|(row, col)| (row + 3, col))) {
+            Some((y, col)) => {
+                out += &format!("\x1b[{y};{}H\x1b[?25h", col.min(COLS - 1) + 1);
             }
             None => out += "\x1b[?25l",
         }
         io::stdout().write_all(out.as_bytes())?;
         io::stdout().flush()?;
 
-        let Some(event) = read_key()? else { return Ok(()) };
-        if session.handle(event) {
-            return Ok(());
+        loop {
+            match read_input()? {
+                Input::Key(event) if session.handle(event) => return Ok(()),
+                Input::Key(_) => break,
+                Input::Interrupt => return Ok(()),
+                Input::None => {}
+            }
+            if session.tick() {
+                break;
+            }
         }
-        let dirty = session.app.refresh();
+        let dirty = session.app().refresh();
         status = session.describe(&dirty);
     }
 }
@@ -103,26 +121,28 @@ fn read_byte() -> io::Result<Option<u8>> {
     Ok((n == 1).then_some(byte[0]))
 }
 
-/// 次のキーを待つ。`Ctrl+C` なら `None`。
-fn read_key() -> io::Result<Option<KeyEvent>> {
-    loop {
-        let Some(byte) = read_byte()? else { continue };
-        let key = match byte {
-            0x03 => return Ok(None),
-            b'\r' | b'\n' => Key::Enter,
-            b'\t' => Key::Tab,
-            0x08 | 0x7f => Key::Backspace,
-            // Ctrl+Space。F1 を端末に取られる環境のための別名。
-            0x00 => Key::F(1),
-            0x1b => match read_escape()? {
-                Some(event) => return Ok(Some(event)),
-                None => continue,
-            },
-            0x20..=0x7e => Key::Char(char::from(byte)),
-            _ => continue,
-        };
-        return Ok(Some(KeyEvent { key, shift: byte.is_ascii_uppercase() }));
-    }
+enum Input {
+    Key(KeyEvent),
+    /// `Ctrl+C`。
+    Interrupt,
+    /// しばらく入力がないか、使わないキー。
+    None,
+}
+
+fn read_input() -> io::Result<Input> {
+    let Some(byte) = read_byte()? else { return Ok(Input::None) };
+    let key = match byte {
+        0x03 => return Ok(Input::Interrupt),
+        b'\r' | b'\n' => Key::Enter,
+        b'\t' => Key::Tab,
+        0x08 | 0x7f => Key::Backspace,
+        // Ctrl+Space。F1 を端末に取られる環境のための別名。
+        0x00 => Key::F(1),
+        0x1b => return Ok(read_escape()?.map_or(Input::None, Input::Key)),
+        0x20..=0x7e => Key::Char(char::from(byte)),
+        _ => return Ok(Input::None),
+    };
+    Ok(Input::Key(KeyEvent { key, shift: byte.is_ascii_uppercase() }))
 }
 
 /// `ESC` に続くバイト列を読む。知らない並びは `None`。

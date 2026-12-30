@@ -22,6 +22,7 @@ ADR はその時点での判断の記録です。後から覆してかまいま�
 | [0015](0015-prune-nodes-within-margin.md) | ひらがなに開く設定でも、結果に影響しない語を途中で捨てる | 有効 |
 | [0016](0016-web-simulator.md) | Web 版は WebAssembly を直接呼び、GitHub Pages に置く | 有効 |
 | [0017](0017-bounded-learning.md) | 学習は語のコストを決まった幅だけ下げ、直した語だけを覚える | 有効 |
+| [0018](0018-autosave-and-file-switching.md) | 原稿は自動で保存し、切り替えや終了では必ず保存してから離れる | 有効 |
 
 ## 書き方
 

@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 umbra-draw = { path = "crates/umbra-draw" }
 umbra-ed = { path = "crates/umbra-ed" }
+umbra-files = { path = "crates/umbra-files" }
 umbra-hal = { path = "crates/umbra-hal" }
 umbra-ime = { path = "crates/umbra-ime" }
 umbra-sim = { path = "crates/umbra-sim" }
