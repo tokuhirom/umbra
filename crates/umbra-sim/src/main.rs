@@ -8,13 +8,16 @@ use umbra_sim::{Method, Options, parse_script};
 
 use crate::session::Session;
 
+mod disk;
 mod session;
 mod terminal;
 mod window;
 
 const USAGE: &str = "\
 使い方:
-  umbra-sim [オプション] [ファイル]   ウィンドウで動かす
+  umbra-sim [オプション] [フォルダ | ファイル]   ウィンドウで動かす
+
+フォルダを指定すると、その中の文章を一覧から選べ、前回の続きから始まる。省くと今のフォルダを使う。
 
 オプション:
   --terminal         ウィンドウの代わりに端末で動かす
@@ -86,10 +89,12 @@ fn run() -> Result<(), String> {
     if matches!(mode, Mode::Window) {
         bypass_host_ime()?;
     }
-    let session = Session::new(path, options.load()?)?;
+    let path = path.unwrap_or_else(|| PathBuf::from("."));
+    let resume = !matches!(mode, Mode::Script(_));
+    let session = Session::new(&path, resume, options.load()?)?;
     match mode {
         Mode::Window => window::run(session, scale),
-        Mode::Terminal => terminal::run(session).map_err(|e| e.to_string()),
+        Mode::Terminal => terminal::run(session),
         Mode::Script(script) => run_script(session, &script),
     }
 }
@@ -107,12 +112,12 @@ fn bypass_host_ime() -> Result<(), String> {
 }
 
 fn run_script(mut session: Session, script: &str) -> Result<(), String> {
-    session.app.refresh();
+    session.app().refresh();
     for event in parse_script(script)? {
         let quit = session.handle(event);
-        let dirty = session.app.refresh();
+        let dirty = session.app().refresh();
         let shift = if event.shift { "Shift+" } else { "" };
-        let state = session.app.ime().state();
+        let state = session.app().ime().state();
         println!("{shift}{:?}: {state:?}, {}", event.key, session.describe(&dirty));
         for r in dirty {
             println!("    x={} y={} {}x{}", r.x, r.y, r.width, r.height);
@@ -121,6 +126,6 @@ fn run_script(mut session: Session, script: &str) -> Result<(), String> {
             break;
         }
     }
-    println!("{}", terminal::draw(&session.app, "\n", false));
+    println!("{}", terminal::draw(session.app(), "\n", false));
     Ok(())
 }

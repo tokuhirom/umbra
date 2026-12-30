@@ -4,9 +4,13 @@ pub struct Prompt {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptKind {
     Find,
+    /// `dir` に新しいファイルを作る。
+    NewFile {
+        dir: String,
+    },
 }
 
 impl Prompt {
@@ -16,9 +20,10 @@ impl Prompt {
 }
 
 impl PromptKind {
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> &'static str {
         match self {
             Self::Find => "検索: ",
+            Self::NewFile { .. } => "新規: ",
         }
     }
 }

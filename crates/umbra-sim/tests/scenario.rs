@@ -127,12 +127,13 @@ fn command_bar_runs_undo_redo_save_and_quit() {
     press(&mut app, "r<esc>");
     assert_eq!(app.editor().text(), "雨");
 
-    // 未保存なら終了前に 1 回確認する
-    assert_eq!(last(&mut app, "<esc>q"), None);
-    assert_eq!(last(&mut app, "q"), Some(Effect::Quit));
     assert_eq!(last(&mut app, "<esc>s"), Some(Effect::Save));
-    app.mark_saved();
     assert_eq!(last(&mut app, "<esc>q"), Some(Effect::Quit));
+    // 保存できずに終われなかったときだけ、捨てて終われる
+    app.warn_unsaved();
+    assert_eq!(last(&mut app, "<esc><esc>q"), Some(Effect::Quit));
+    app.warn_unsaved();
+    assert_eq!(last(&mut app, "q"), Some(Effect::QuitWithoutSaving));
 }
 
 #[test]

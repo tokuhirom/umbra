@@ -14,8 +14,11 @@ pub struct GapBuffer {
 impl GapBuffer {
     const MIN_GAP: usize = 256;
 
-    pub fn new(text: &str) -> Self {
-        Self { data: text.as_bytes().to_vec(), gap_start: text.len(), gap_end: text.len() }
+    /// `String` を渡せば複製せずに使う。
+    pub fn new(text: impl Into<String>) -> Self {
+        let data = text.into().into_bytes();
+        let end = data.len();
+        Self { data, gap_start: end, gap_end: end }
     }
 
     pub fn len(&self) -> usize {

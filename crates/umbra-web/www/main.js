@@ -3,7 +3,10 @@
 import { mountKeyboard } from "./keyboard.js";
 
 const SIZE = 320;
-const TEXT_KEY = "umbra:text";
+/** このあとにパスを付けたものが、1 つのファイルになる。 */
+const FILE_PREFIX = "umbra:file:";
+/** ファイルが 1 つだけだった版の文章。 */
+const OLD_TEXT_KEY = "umbra:text";
 const SETTINGS_KEY = "umbra:settings";
 const KEYBOARD_KEY = "umbra:keyboard";
 const DICTS = [
@@ -21,11 +24,11 @@ const canvas = $("screen");
 const context = canvas.getContext("2d");
 const settings = ["dict", "method", "margin", "phrases", "scale"].map($);
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 let wasm;
-/** 文章をこのタブが保存してよいか。 */
-let ownsText = false;
+/** ファイルの置き場所。`localStorage` と同じ使い方をする。 */
+let files;
 let saveTimer = 0;
 /** 選び直しが続いたとき、最後に選んだものだけを使うための番号。 */
 let choice = 0;
@@ -38,13 +41,72 @@ function send(data) {
   new Uint8Array(wasm.memory.buffer, at, bytes.length).set(bytes);
 }
 
+function receive(at, length) {
+  return decoder.decode(new Uint8Array(wasm.memory.buffer, at, length));
+}
+
 function text() {
   const length = wasm.umbra_text();
-  return decoder.decode(new Uint8Array(wasm.memory.buffer, wasm.umbra_output(), length));
+  return receive(wasm.umbra_output(), length);
+}
+
+function fileName() {
+  const length = wasm.umbra_name();
+  return receive(wasm.umbra_output(), length) || "無題.md";
+}
+
+/** wasm から呼ばれる、ファイルの読み書き。 */
+const imports = {
+  umbra_store_get(path, length) {
+    const data = files.getItem(FILE_PREFIX + receive(path, length));
+    if (data === null) return 0;
+    send(data);
+    return 1;
+  },
+  umbra_store_set(path, length, data, dataLength) {
+    try {
+      files.setItem(FILE_PREFIX + receive(path, length), receive(data, dataLength));
+      return 1;
+    } catch (error) {
+      console.error(error);
+      warn("ブラウザに保存できません。閉じる前に文章をコピーしてください。");
+      return 0;
+    }
+  },
+  umbra_store_paths() {
+    send(filePaths().sort().join("\n"));
+  },
+};
+
+function filePaths() {
+  const keys = Array.from({ length: files.length }, (_, i) => files.key(i));
+  return keys.filter((key) => key.startsWith(FILE_PREFIX)).map((key) => key.slice(FILE_PREFIX.length));
+}
+
+/** このタブを閉じるまでだけ残る置き場所。 */
+class TemporaryFiles {
+  #items = new Map();
+  get length() {
+    return this.#items.size;
+  }
+  key(index) {
+    return [...this.#items.keys()][index] ?? null;
+  }
+  getItem(key) {
+    return this.#items.get(key) ?? null;
+  }
+  setItem(key, value) {
+    this.#items.set(key, value);
+  }
+  removeItem(key) {
+    this.#items.delete(key);
+  }
 }
 
 function draw() {
-  const pixels = new Uint8ClampedArray(wasm.memory.buffer, wasm.umbra_pixels(), SIZE * SIZE * 4);
+  // 呼ぶとメモリが広がって buffer が替わることがあるので、先に呼ぶ
+  const at = wasm.umbra_pixels();
+  const pixels = new Uint8ClampedArray(wasm.memory.buffer, at, SIZE * SIZE * 4);
   context.putImageData(new ImageData(pixels, SIZE, SIZE), 0, 0);
 }
 
@@ -67,13 +129,51 @@ function store(key, value) {
   }
 }
 
-function saveText() {
+function autosave() {
+  saveTimer = 0;
+  wasm.umbra_autosave();
+  draw();
+}
+
+/** ページを離れるときの保存。 */
+function suspend() {
   clearTimeout(saveTimer);
   saveTimer = 0;
-  if (!ownsText) return false;
-  const ok = store(TEXT_KEY, text());
-  if (!ok) warn("ブラウザに保存できません。閉じる前に文章をコピーしてください。");
-  return ok;
+  wasm.umbra_suspend();
+  draw();
+}
+
+/** ファイルの置き場所を決める。使えないときと別のタブが使っているときは、写しで動かす。 */
+async function openFiles() {
+  let mine;
+  try {
+    mine = await claimFiles();
+    files = localStorage;
+    adoptOldText();
+  } catch (error) {
+    console.error(error);
+    files = new TemporaryFiles();
+    warn("ブラウザに保存できません。閉じる前に文章をコピーしてください。");
+    return;
+  }
+  if (mine) return;
+  const copy = new TemporaryFiles();
+  for (const path of filePaths()) copy.setItem(FILE_PREFIX + path, files.getItem(FILE_PREFIX + path));
+  files = copy;
+  warn("別のタブで開いているので、このタブの文章は保存しません。");
+}
+
+/** ファイルが 1 つだけだった版の文章を memo.md にする。書けたと確かめてから、元を消す。 */
+function adoptOldText() {
+  const old = files.getItem(OLD_TEXT_KEY);
+  if (old === null) return;
+  if (old !== "") {
+    let name = "memo.md";
+    for (let i = 2; files.getItem(FILE_PREFIX + name) !== null; i++) name = `memo ${i}.md`;
+    files.setItem(FILE_PREFIX + name, old);
+    files.setItem(`${FILE_PREFIX}.umbra/recent`, `0\t${name}\n`);
+  }
+  files.removeItem(OLD_TEXT_KEY);
 }
 
 function warn(message) {
@@ -82,7 +182,7 @@ function warn(message) {
 }
 
 /** 2 つのタブが互いの文章を上書きしないよう、先に開いたタブだけが保存する。 */
-async function claimText() {
+async function claimFiles() {
   if (!navigator.locks) return true;
   return new Promise((resolve) => {
     navigator.locks
@@ -227,8 +327,8 @@ function press(key, shift, ctrl) {
   }
   const start = performance.now();
   send(key);
-  if (wasm.umbra_key(shift)) wasm.umbra_saved(saveText());
-  else saveTimer ||= setTimeout(saveText, 500);
+  wasm.umbra_key(shift);
+  saveTimer ||= setTimeout(autosave, 500);
   draw();
   showTime(start);
   return true;
@@ -256,16 +356,15 @@ function onClear() {
     return;
   }
   disarmClear();
-  send("");
-  wasm.umbra_open();
-  saveText();
+  for (const path of filePaths()) files.removeItem(FILE_PREFIX + path);
+  wasm.umbra_resume();
   draw();
   canvas.focus();
 }
 
 function disarmClear() {
   delete $("clear").dataset.armed;
-  $("clear").textContent = "すべて消す";
+  $("clear").textContent = "全ファイルを消す";
 }
 
 async function onCopy() {
@@ -281,7 +380,7 @@ function onDownload() {
   const url = URL.createObjectURL(new Blob([text()], { type: "text/plain" }));
   const link = document.createElement("a");
   link.href = url;
-  link.download = "memo.md";
+  link.download = fileName();
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
@@ -290,11 +389,8 @@ async function start() {
   restoreSettings();
   setUpKeyboard();
   const module = await fetchBytes("umbra_web.wasm");
-  wasm = (await WebAssembly.instantiate(module)).instance.exports;
-  ownsText = await claimText();
-  if (!ownsText) warn("別のタブで開いているので、このタブの文章は保存しません。");
-  send(load(TEXT_KEY) ?? "");
-  wasm.umbra_open();
+  await openFiles();
+  wasm = (await WebAssembly.instantiate(module, { env: imports })).instance.exports;
   draw();
   await applySettings();
 
@@ -307,8 +403,8 @@ async function start() {
   // 埋め込まれた枠の中ではダウンロードが止められることがある
   if (window.top === window) $("download").addEventListener("click", onDownload);
   else $("download").hidden = true;
-  addEventListener("pagehide", saveText);
-  document.addEventListener("visibilitychange", () => document.hidden && saveText());
+  addEventListener("pagehide", suspend);
+  document.addEventListener("visibilitychange", () => document.hidden && suspend());
   canvas.focus();
 }
 

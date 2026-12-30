@@ -53,7 +53,7 @@ pub struct Editor {
 }
 
 impl Editor {
-    pub fn new(text: &str) -> Self {
+    pub fn new(text: impl Into<String>) -> Self {
         Self {
             buffer: GapBuffer::new(text),
             cursor: 0,
