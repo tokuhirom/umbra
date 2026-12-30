@@ -156,7 +156,7 @@ fn eval_with<D: Dictionary + Sync>(
     }
 }
 
-/// 集計を標準エラー出力に、1 件ごとの「読み、変換結果、正解」を標準出力に書く。
+/// 集計を標準エラー出力に、1 件ごとの「読み、変換結果、違いの種類、正解」を標準出力に書く。
 fn report<D: Dictionary + Sync>(dict: &D, method: Method, files: &[&str]) -> io::Result<()> {
     eprintln!(
         "データ\t完全一致\t文字F\tかなの違い\tかなのまま\t余計な漢字\t別の漢字\t語/字\t連接/字\t最大語数\t語ブロック/件\t最大\t索引ブロック/件"
@@ -164,8 +164,9 @@ fn report<D: Dictionary + Sync>(dict: &D, method: Method, files: &[&str]) -> io:
     for file in files {
         let cases = load_cases(Path::new(file))?;
         let (score, outputs) = evaluate(dict, &cases, method);
-        for (case, output) in cases.iter().zip(outputs) {
-            println!("{}\t{output}\t{}", case.reading, case.expected.join("\t"));
+        for (case, (output, miss)) in cases.iter().zip(outputs) {
+            let miss = miss.map_or("Exact".into(), |m| format!("{m:?}"));
+            println!("{}\t{output}\t{miss}\t{}", case.reading, case.expected.join("\t"));
         }
         let percent = |n: usize| 100.0 * n as f64 / score.cases as f64;
         let per_char = |n: usize| n as f64 / score.reading_chars as f64;

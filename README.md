@@ -62,14 +62,15 @@ ESP32-S3 (Xtensa) 向けのビルドはまだ試していません。
 
 ```console
 $ git clone --depth 1 https://github.com/google/mozc
+$ git clone --depth 1 https://github.com/UniversalDependencies/UD_Japanese-GSD
 $ mkdir -p target/dict
 $ cargo run --release -p umbra-dictgen -- build mozc/src/data/dictionary_oss target/dict 2000000:512
-$ python3 tools/prepare-eval.py gsd ja_gsd-ud-test.conllu > target/dict/gsd.tsv
+$ python3 tools/prepare-eval.py gsd-test UD_Japanese-GSD > target/dict/gsd.tsv
 $ cargo run --release -p umbra-dictgen -- eval target/dict/2000000-512.umd lattice target/dict/gsd.tsv
 ```
 
-評価文は [UD Japanese-GSD](https://github.com/UniversalDependencies/UD_Japanese-GSD) のものです。
-測定結果は [ADR 0011](docs/adr/0011-mozc-dictionary-in-2mb.md) にあります。
+評価文は CC BY-SA のため同梱していません。測定の条件と結果は
+[報告書](docs/reports/2026-12-30-dictionary-size.md)、判断は [ADR 0011](docs/adr/0011-mozc-dictionary-in-2mb.md) にあります。
 シミュレータはまだこの辞書を使いません。
 
 ## ライセンス

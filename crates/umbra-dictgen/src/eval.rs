@@ -132,12 +132,12 @@ pub enum Method {
     Longest(usize),
 }
 
-/// 全件を変換し、集計と、件ごとの変換結果を返す。
+/// 全件を変換し、集計と、件ごとの変換結果と違いの種類を返す。
 pub fn evaluate<D: Dictionary + Sync>(
     dict: &D,
     cases: &[Case],
     method: Method,
-) -> (Score, Vec<String>) {
+) -> (Score, Vec<(String, Option<Miss>)>) {
     let results = parallel(cases, |case| {
         let dict = Counted { dict, words: 0.into(), connections: 0.into() };
         let output = match method {
@@ -158,6 +158,7 @@ pub fn evaluate<D: Dictionary + Sync>(
         ..Score::default()
     };
     let outputs: Vec<String> = results.into_iter().map(|r| r.0).collect();
+    let mut grades = Vec::new();
     for (case, output) in cases.iter().zip(&outputs) {
         let out: Vec<char> = output.chars().collect();
         let (matched, len) = case
@@ -172,15 +173,17 @@ pub fn evaluate<D: Dictionary + Sync>(
                 f(*a).total_cmp(&f(*b))
             })
             .unwrap_or((0, 0));
-        match case.expected.iter().map(|e| miss(output, e)).min().flatten() {
+        let miss = case.expected.iter().map(|e| miss(output, e)).min().flatten();
+        match miss {
             None => score.exact += 1,
             Some(miss) => score.misses[miss as usize] += 1,
         }
+        grades.push(miss);
         score.matched += matched;
         score.expected_chars += len;
         score.output_chars += out.len();
     }
-    (score, outputs)
+    (score, outputs.into_iter().zip(grades).collect())
 }
 
 fn lcs(a: &[char], b: &[char]) -> usize {
