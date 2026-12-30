@@ -86,7 +86,8 @@ struct Session {
 #[derive(Default)]
 pub(crate) struct Outgoing {
     session: Option<Session>,
-    failed: bool,
+    /// 最後の同期が失敗したか。
+    pub failed: bool,
     /// 相手から受け取った時刻。
     pub time: Option<Time>,
     /// まだ画面に出していない結果。

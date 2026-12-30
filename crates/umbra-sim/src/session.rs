@@ -76,6 +76,10 @@ impl Session {
         self.desk.wants_link()
     }
 
+    pub fn sync_failed(&self) -> bool {
+        self.desk.sync_failed()
+    }
+
     /// つなぐ、送る、切る、のうち、いまできることをする。
     fn sync(&mut self, now: Duration) {
         if !self.desk.wants_link() {

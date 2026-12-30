@@ -179,6 +179,11 @@ impl<C: Converter, S: Storage> Desk<C, S> {
         self.show_sync();
     }
 
+    /// 最後の同期が失敗したか。送るものがなければ、失敗しても最上部は「送済」のまま。
+    pub fn sync_failed(&self) -> bool {
+        self.outgoing.failed
+    }
+
     /// 相手から受け取った時刻。1 回だけ返す。すぐに時計を合わせること。
     pub fn take_time(&mut self) -> Option<Time> {
         self.outgoing.time.take()

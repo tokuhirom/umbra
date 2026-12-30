@@ -1845,6 +1845,7 @@ dependencies = [
  "umbra-files",
  "umbra-hal",
  "umbra-ime",
+ "umbra-sync",
 ]
 
 [[package]]
@@ -1893,6 +1894,7 @@ dependencies = [
  "embedded-alloc",
  "embedded-hal-bus",
  "embedded-sdmmc",
+ "heapless 0.9.4",
  "static_cell",
  "trouble-host",
  "umbra-app",
@@ -1906,6 +1908,9 @@ dependencies = [
 [[package]]
 name = "umbra-sync"
 version = "0.1.0"
+dependencies = [
+ "umbra-hal",
+]
 
 [[package]]
 name = "unicode-ident"

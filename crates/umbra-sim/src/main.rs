@@ -152,7 +152,7 @@ fn run_script(mut session: Session, script: &str) -> Result<(), String> {
     }
     session.app().refresh();
     println!("{}", terminal::draw(session.app(), "\n", false));
-    if syncing && session.app().status().sync != SyncState::Done {
+    if syncing && session.sync_failed() {
         return Err("同期が終わりませんでした".into());
     }
     Ok(())
