@@ -83,6 +83,13 @@ $ cargo run --release -p umbra-dictgen -- eval target/dict/2000000-512.umd latti
 評価文は CC BY-SA のため同梱していません。測定の条件と結果は
 [報告書](docs/reports/2026-12-30-dictionary-size.md)、判断は [ADR 0011](docs/adr/0011-mozc-dictionary-in-2mb.md) にあります。
 
+学習しながら書いたときの質は `learn` で測ります ([ADR 0017](docs/adr/0017-bounded-learning.md))。結果が変わった件を
+標準出力に、集計を標準エラー出力に書きます。
+
+```console
+$ cargo run --release -p umbra-dictgen -- learn target/dict/2000000-512.umd lattice target/dict/gsd.tsv > changed.tsv
+```
+
 できた辞書はシミュレータで使えます。`--method` で変換方式を、`--sd` で語の本体を SD カードに置いた場合の
 待ち時間 (512 バイトごとのミリ秒) を指定します。SD を読んだ回数はウィンドウの題名に出ます。
 `--dict` と `--method` は繰り返し指定でき、変換中に `F3` や `F2` を押すと、同じ読みを別の辞書や方式で変換し直します。

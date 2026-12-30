@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::{fs, io, thread};
 
 use umbra_ime::image::{BLOCK_LEN, WordStore};
-use umbra_ime::{Converter, Dictionary, LatticeConverter, LongestMatchConverter, Word};
+use umbra_ime::{Converter, Dictionary, LatticeConverter, LongestMatchConverter, Personal, Word};
 
 pub struct Case {
     pub reading: String,
@@ -123,14 +123,19 @@ pub enum Method {
 }
 
 pub fn convert<D: Dictionary>(dict: &D, reading: &str, method: Method) -> String {
-    let dict = ByRef(dict);
-    let segments = match method {
-        Method::Lattice(margin) => {
-            LatticeConverter::new(dict).with_open_margin(margin).convert(reading)
-        }
-        Method::Longest(n) => LongestMatchConverter::new(dict, n).convert(reading),
-    };
+    let (dict, personal) = (ByRef(dict), Personal::default());
+    let segments = method.with(dict).convert(reading, &personal);
     segments.iter().map(|s| s.surface()).collect()
+}
+
+impl Method {
+    /// `dict` を使う変換器を作る。
+    pub fn with<'d, D: Dictionary + 'd>(self, dict: D) -> Box<dyn Converter + 'd> {
+        match self {
+            Self::Lattice(margin) => Box::new(LatticeConverter::new(dict).with_open_margin(margin)),
+            Self::Longest(n) => Box::new(LongestMatchConverter::new(dict, n)),
+        }
+    }
 }
 
 /// 語の並びを読んだ 512 バイトのブロックを、変換 1 件ごとに数える。

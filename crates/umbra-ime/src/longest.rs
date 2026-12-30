@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use crate::convert::{Converter, Segment, build_segment};
 use crate::dict::Dictionary;
+use crate::personal::{Overlay, Personal, word_in};
 
 /// これより連接コストが高い組は、つながらないとみなす。
 const CONNECTABLE: i16 = 4500;
@@ -29,34 +30,32 @@ impl<D: Dictionary> LongestMatchConverter<D> {
 }
 
 impl<D: Dictionary> Converter for LongestMatchConverter<D> {
-    fn convert(&self, reading: &str) -> Vec<Segment> {
-        let mut search = Search {
-            dict: &self.dict,
-            input: reading,
-            heads: BTreeMap::new(),
-            memo: BTreeMap::new(),
-        };
+    fn convert(&self, reading: &str, personal: &Personal) -> Vec<Segment> {
+        let dict = Overlay { dict: &self.dict, personal };
+        let mut search =
+            Search { dict: &dict, input: reading, heads: BTreeMap::new(), memo: BTreeMap::new() };
         let (mut at, mut right_id) = (0, D::BOUNDARY_ID);
         let mut segments = Vec::new();
         while let Some(first) = search.best(self.segments, at, right_id).first {
             let first = search.heads[&at][first].clone();
             let stem = first.stem_end - at;
-            segments.push(build_segment(
-                &self.dict,
-                &reading[at..first.end],
-                stem,
-                [first.surface],
-            ));
+            segments.push(build_segment(&dict, &reading[at..first.end], stem, [first.surface]));
             (at, right_id) = (first.end, first.right_id);
         }
         segments
     }
 
-    fn convert_as_one(&self, reading: &str) -> Segment {
-        let segments = self.convert(reading);
+    fn convert_as_one(&self, reading: &str, personal: &Personal) -> Segment {
+        let segments = self.convert(reading, personal);
         let best = segments.iter().map(Segment::surface).collect();
         let suffix = segments.last().map_or(0, |s| s.reading.len() - s.stem);
-        build_segment(&self.dict, reading, reading.len() - suffix, [best])
+        let dict = Overlay { dict: &self.dict, personal };
+        build_segment(&dict, reading, reading.len() - suffix, [best])
+    }
+
+    fn word_in(&self, segment: &Segment, personal: &Personal) -> Option<(String, String)> {
+        let dict = Overlay { dict: &self.dict, personal };
+        word_in(&dict, segment)
     }
 }
 
