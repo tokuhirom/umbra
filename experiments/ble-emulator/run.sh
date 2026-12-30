@@ -12,7 +12,7 @@ time timeout 180 "$adb" wait-for-device shell 'while [ "$(getprop sys.boot_compl
 "$adb" shell cmd bluetooth_manager enable || "$adb" shell svc bluetooth enable
 "$adb" shell cmd bluetooth_manager wait-for-state:STATE_ON
 "$adb" install -g "$RUNNER_TEMP/apk/probe.apk"
+for p in ADVERTISE CONNECT; do "$adb" shell pm grant umbra.probe android.permission.BLUETOOTH_$p; done
 "$adb" shell am instrument -w umbra.probe/.Probe &
 sleep 5
-find / -name 'netsim*.ini' 2>/dev/null | xargs -r tail -n +1 || true
 time timeout 240 "$RUNNER_TEMP/venv/bin/python" central.py android-netsim
