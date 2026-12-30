@@ -162,7 +162,8 @@ impl<C: Converter> App<C> {
             grid.put_str(0, 0, notice, Style::Normal);
         } else if self.ime.state() == State::Converting {
             let (segments, focus) = (self.ime.segments(), self.ime.focus());
-            let surfaces: Vec<&str> = segments.iter().map(|s| s.surface()).collect();
+            let mut surfaces: Vec<&str> = segments.iter().map(|s| s.surface()).collect();
+            surfaces.extend(Some(self.ime.rest()).filter(|rest| !rest.is_empty()));
             draw_strip(grid, 0, &surfaces, focus);
             let focused = &segments[focus];
             let candidates: Vec<&str> = focused.candidates.iter().map(String::as_str).collect();
