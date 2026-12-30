@@ -7,8 +7,7 @@
 ## 背景
 
 Obsidian との同期に BLE を使うので、PicoCalc の Pico 互換ソケットに BLE 対応のボードを載せたい。
-当初は Waveshare ESP32-S3-Pico を PSRAM 8MB と想定していたが、[Waveshare][ws] と
-[Espressif][s3] の資料では 2MB だった。前提が変わったので、ほかの候補と比べ直す。
+Flash と PSRAM の容量は、辞書の大きさと置き場所を左右する。
 
 PicoCalc 本体にも 8MB の PSRAM があり、ソケットの GP2〜5、20、21 につながっている。
 
@@ -43,7 +42,7 @@ Pico 2 W の内蔵 SRAM 520KB より小さい。
 | マイコン | RP2350 | RP2350B | ESP32-S3R2 |
 | 内蔵 SRAM | 520KB | 520KB | 512KB |
 | Flash | 4MB | 16MB | 16MB |
-| ボード上の PSRAM | なし | 8MB | 2MB |
+| ボード上の PSRAM | なし | 8MB | [2MB][ws] |
 | PicoCalc での実績 | [公式対応][pc] | [画面とキーボードの動作報告][pim-forum] | [主要機能の動作報告][s3-port] |
 | 日本の技適 | [あり (020-240399)][giteki] | 確認できず | 確認できず |
 | 価格の目安 | [1,760 円][ss] (ヘッダ付き) | [22.50 ドル][ada] | 未調査 |
@@ -54,7 +53,7 @@ Pico 2 W の内蔵 SRAM 520KB より小さい。
 - Pimoroni Pico Plus 2 W: Pico 2 W と同じ系統で、Flash と PSRAM に余裕がある。無線モジュール RM2 の
   [データシート][rm2]にある認証地域に、日本は載っていない。
 - Waveshare ESP32-S3-Pico: TrouBLE は対応している。Xtensa なので Espressif 版の Rust が要る。
-  載っている ESP32-S3R2 は生産終了の扱いで、後継の ESP32-S3RH2 も PSRAM は 2MB。
+  載っている ESP32-S3R2 は[生産終了の扱い][s3]で、後継の ESP32-S3RH2 も PSRAM は 2MB。
 - PSRAM 8MB の ESP32-S3R8 を同じ配線で使う: PSRAM が GPIO33〜37 を使い、画面につながる
   GPIO35〜37 と衝突するので採れない。
 - Waveshare RP2350B-Plus-W: [Flash は 16MB で約 11 ドル][plusw]だが、PSRAM は自分ではんだ付けする。
