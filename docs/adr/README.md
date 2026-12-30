@@ -16,6 +16,8 @@ ADR はその時点での判断の記録です。後から覆してかまいま�
 | [0009](0009-ble-board.md) | PicoCalc に載せる BLE 対応ボードを選ぶ | 検討中 |
 | [0010](0010-mit-license.md) | ライセンスは MIT にする | 有効 |
 | [0011](0011-mozc-dictionary-in-2mb.md) | 辞書と重みは Mozc の公開データを縮めて使い、2MB を基本にする | 有効 |
+| [0012](0012-swappable-dictionary-placement.md) | 変換方式と辞書の置き場所を差し替えられるようにして、実機で決める | 有効 |
+| [0015](0015-prune-nodes-within-margin.md) | ひらがなに開く設定でも、結果に影響しない語を途中で捨てる | 有効 |
 
 ## 書き方
 

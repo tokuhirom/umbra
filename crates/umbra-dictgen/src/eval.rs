@@ -1,15 +1,13 @@
 //! 変換の質の測定。
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
 use std::{fs, io, thread};
 
-use umbra_ime::{Converter, Dictionary, LatticeConverter, Word};
-
-use crate::heuristic;
-use crate::image::take_touched_blocks;
-use crate::open;
+use umbra_ime::image::{BLOCK_LEN, WordStore};
+use umbra_ime::{Converter, Dictionary, LatticeConverter, LongestMatchConverter, Word};
 
 pub struct Case {
     pub reading: String,
@@ -93,13 +91,12 @@ pub struct Score {
     /// 完全一致しなかった件数を [`Miss`] の順に分けたもの。
     pub misses: [usize; 4],
     pub reading_chars: usize,
-    /// 辞書から取り出した語の数。`Method::Lattice` では候補作りのぶんも含む。
+    /// 辞書から取り出した語の数。候補作りのぶんも含む。
     pub words: usize,
     /// 1 件の変換で取り出した語の数の最大値。
     pub most_words: usize,
-    /// 1 件の変換で読んだ 512 バイトのブロック数の合計 (語の本体、索引など)。
-    pub blocks: [usize; 2],
-    /// そのうち語の本体のぶんの最大値。
+    /// 1 件の変換で読んだ、語の並びの 512 バイトのブロック数の合計と最大値。
+    pub blocks: usize,
     pub most_blocks: usize,
     /// 連接コスト表を引いた回数。
     pub connections: usize,
@@ -116,20 +113,39 @@ impl Score {
     }
 }
 
-pub fn convert<D: Dictionary>(dict: &D, reading: &str) -> String {
-    let converter = LatticeConverter::new(ByRef(dict));
-    converter.convert(reading).iter().map(|s| s.surface()).collect()
-}
-
 /// 変換方式。
 #[derive(Debug, Clone, Copy)]
 pub enum Method {
-    /// `umbra-ime` の最小コスト法。
-    Lattice,
-    /// 最小コスト法で、次点とのコスト差がこれより小さい語をひらがなに開く。
-    Open(i32),
+    /// 最小コスト法。値は、ひらがなに開くコスト差。
+    Lattice(i32),
     /// N 文節最長一致法。
     Longest(usize),
+}
+
+pub fn convert<D: Dictionary>(dict: &D, reading: &str, method: Method) -> String {
+    let dict = ByRef(dict);
+    let segments = match method {
+        Method::Lattice(margin) => {
+            LatticeConverter::new(dict).with_open_margin(margin).convert(reading)
+        }
+        Method::Longest(n) => LongestMatchConverter::new(dict, n).convert(reading),
+    };
+    segments.iter().map(|s| s.surface()).collect()
+}
+
+/// 語の並びを読んだ 512 バイトのブロックを、変換 1 件ごとに数える。
+#[derive(Debug, Clone, Copy)]
+pub struct CountingStore<'d>(pub &'d [u8]);
+
+thread_local! {
+    static TOUCHED: RefCell<HashSet<usize>> = RefCell::default();
+}
+
+impl WordStore for CountingStore<'_> {
+    fn byte(&self, at: usize) -> Option<u8> {
+        TOUCHED.with_borrow_mut(|t| t.insert(at / BLOCK_LEN));
+        self.0.byte(at)
+    }
 }
 
 /// 全件を変換し、集計と、件ごとの変換結果と違いの種類を返す。
@@ -140,20 +156,16 @@ pub fn evaluate<D: Dictionary + Sync>(
 ) -> (Score, Vec<(String, Option<Miss>)>) {
     let results = parallel(cases, |case| {
         let dict = Counted { dict, words: 0.into(), connections: 0.into() };
-        let output = match method {
-            Method::Lattice => convert(&dict, &case.reading),
-            Method::Open(margin) => open::convert(&dict, &case.reading, margin),
-            Method::Longest(n) => heuristic::longest_match(&dict, &case.reading, n),
-        };
-        (output, dict.words.get(), dict.connections.get(), take_touched_blocks())
+        let output = convert(&dict, &case.reading, method);
+        (output, dict.words.get(), dict.connections.get(), TOUCHED.take().len())
     });
     let mut score = Score {
         cases: cases.len(),
         reading_chars: cases.iter().map(|c| c.reading.chars().count()).sum(),
         words: results.iter().map(|r| r.1).sum(),
         most_words: results.iter().map(|r| r.1).max().unwrap_or(0),
-        blocks: [0, 1].map(|i| results.iter().map(|r| r.3[i]).sum()),
-        most_blocks: results.iter().map(|r| r.3[0]).max().unwrap_or(0),
+        blocks: results.iter().map(|r| r.3).sum(),
+        most_blocks: results.iter().map(|r| r.3).max().unwrap_or(0),
         connections: results.iter().map(|r| r.2).sum(),
         ..Score::default()
     };
@@ -228,8 +240,16 @@ struct ByRef<'a, D>(&'a D);
 impl<D: Dictionary> Dictionary for ByRef<'_, D> {
     const BOUNDARY_ID: u16 = D::BOUNDARY_ID;
 
-    fn common_prefixes<'d>(&'d self, input: &str, found: &mut dyn FnMut(usize, Word<'d>)) {
+    fn common_prefixes(&self, input: &str, found: &mut dyn FnMut(usize, Word)) {
         self.0.common_prefixes(input, found);
+    }
+
+    fn push_surface(&self, id: u32, reading: &str, out: &mut String) {
+        self.0.push_surface(id, reading, out);
+    }
+
+    fn rarity(&self, left_id: u16) -> i16 {
+        self.0.rarity(left_id)
     }
 
     fn connection_cost(&self, right_id: u16, left_id: u16) -> i16 {
@@ -251,13 +271,21 @@ struct Counted<'a, D> {
 impl<D: Dictionary> Dictionary for Counted<'_, D> {
     const BOUNDARY_ID: u16 = D::BOUNDARY_ID;
 
-    fn common_prefixes<'d>(&'d self, input: &str, found: &mut dyn FnMut(usize, Word<'d>)) {
+    fn common_prefixes(&self, input: &str, found: &mut dyn FnMut(usize, Word)) {
         let mut words = 0;
         self.dict.common_prefixes(input, &mut |len, w| {
             words += 1;
             found(len, w);
         });
         self.words.set(self.words.get() + words);
+    }
+
+    fn push_surface(&self, id: u32, reading: &str, out: &mut String) {
+        self.dict.push_surface(id, reading, out);
+    }
+
+    fn rarity(&self, left_id: u16) -> i16 {
+        self.dict.rarity(left_id)
     }
 
     fn connection_cost(&self, right_id: u16, left_id: u16) -> i16 {

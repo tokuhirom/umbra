@@ -13,7 +13,7 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 1 つ目は端末で対話的に動きます (Linux、40 桁 × 22 行以上)。2 つ目はキー列を流し、
 キーごとの状態と描き直した矩形、最後の画面を表示します。
 
-辞書は 40 語ほどのモックです。入っている語は
+何も指定しないと、辞書は 40 語ほどのモックです (実際の辞書は「変換辞書を作って質を測る」)。入っている語は
 [`mock.rs`](crates/umbra-ime/src/mock.rs) を見てください。
 
 | キー | 未入力のとき | 読みの入力中 | 変換中 |
@@ -71,7 +71,14 @@ $ cargo run --release -p umbra-dictgen -- eval target/dict/2000000-512.umd latti
 
 評価文は CC BY-SA のため同梱していません。測定の条件と結果は
 [報告書](docs/reports/2026-12-30-dictionary-size.md)、判断は [ADR 0011](docs/adr/0011-mozc-dictionary-in-2mb.md) にあります。
-シミュレータはまだこの辞書を使いません。
+
+できた辞書はシミュレータで使えます。`--method` で変換方式を、`--sd` で語の本体を SD カードに置いた場合の
+待ち時間 (512 バイトごとのミリ秒) を指定します。SD を読んだ回数はキーごとに表示します。
+
+```console
+$ cargo run --release -p umbra-sim -- --dict target/dict/2000000-512.umd --method open300 memo.md
+$ cargo run --release -p umbra-sim -- --dict target/dict/6500000-512.umd --sd 1 memo.md
+```
 
 ## ライセンス
 

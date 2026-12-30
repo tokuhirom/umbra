@@ -1,17 +1,23 @@
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
+use std::time::Duration;
 
 use umbra_ed::{COLS, Cell, Grid, Rect, SCREEN_HEIGHT, SCREEN_WIDTH, Style};
 use umbra_hal::{Key, KeyEvent};
-use umbra_ime::mock::MockDictionary;
-use umbra_ime::{Converter, LatticeConverter};
-use umbra_sim::{App, Effect, parse_script};
+use umbra_ime::Converter;
+use umbra_sim::{App, Effect, Method, Options, parse_script};
 
 const USAGE: &str = "\
 使い方:
-  umbra-sim [ファイル]             端末で対話的に動かす
-  umbra-sim --script <キー列> [ファイル]  キー列を流して結果を表示する
+  umbra-sim [オプション] [ファイル]   端末で対話的に動かす
+
+オプション:
+  --script <キー列>  対話せずにキー列を流し、結果を表示する
+  --dict <辞書>      umbra-dictgen で作った辞書を使う (なければ 40 語のモック)
+  --method <方式>    lattice (最小コスト法、既定)、open<差> (自信のない語をひらがなに開く)、
+                     longest<N> (N 文節最長一致法)
+  --sd <ミリ秒>      語の並びを SD カードから読むものとし、512 バイトごとに待たせる
 
 キー列の例: 'watashinonamae<space><s-right><enter>'";
 
@@ -28,10 +34,20 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     let mut script = None;
     let mut path = None;
+    let mut options = Options::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--script" => script = Some(args.next().ok_or(USAGE)?),
+            "--dict" => options.dict = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            "--method" => {
+                options.method = args.next().as_deref().and_then(Method::parse).ok_or(USAGE)?;
+            }
+            "--sd" => {
+                let delay = args.next().and_then(|ms| ms.parse::<f64>().ok()).ok_or(USAGE)?;
+                options.sd_delay =
+                    Some(Duration::try_from_secs_f64(delay / 1000.0).map_err(|_| USAGE)?);
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -50,12 +66,12 @@ fn run() -> Result<(), String> {
         None => String::new(),
     };
     let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy());
-    let converter = LatticeConverter::new(MockDictionary);
+    let (converter, reads) = options.converter()?;
     let app = App::new(name.as_deref().unwrap_or("(無題)"), &text, converter);
 
     match script {
-        Some(script) => run_script(app, path, &script),
-        None => run_terminal(app, path).map_err(|e| e.to_string()),
+        Some(script) => run_script(app, path, &script, &reads),
+        None => run_terminal(app, path, &reads).map_err(|e| e.to_string()),
     }
 }
 
@@ -79,6 +95,7 @@ fn run_script<C: Converter>(
     mut app: App<C>,
     path: Option<PathBuf>,
     script: &str,
+    reads: &std::cell::Cell<usize>,
 ) -> Result<(), String> {
     app.refresh();
     for event in parse_script(script)? {
@@ -86,7 +103,8 @@ fn run_script<C: Converter>(
         let quit = effect.is_some_and(|e| perform(&mut app, &path, e));
         let dirty = app.refresh();
         let shift = if event.shift { "Shift+" } else { "" };
-        println!("{shift}{:?}: {:?}, {}", event.key, app.ime().state(), describe(&dirty));
+        let status = describe(&dirty, reads);
+        println!("{shift}{:?}: {:?}, {status}", event.key, app.ime().state());
         for r in dirty {
             println!("    x={} y={} {}x{}", r.x, r.y, r.width, r.height);
         }
@@ -98,10 +116,15 @@ fn run_script<C: Converter>(
     Ok(())
 }
 
-fn describe(dirty: &[Rect]) -> String {
+/// `reads` は前回からの SD の読み出し回数。表示したら 0 に戻す。
+fn describe(dirty: &[Rect], reads: &std::cell::Cell<usize>) -> String {
     let area: u32 = dirty.iter().map(|r| u32::from(r.width) * u32::from(r.height)).sum();
     let percent = f64::from(area) * 100.0 / f64::from(SCREEN_WIDTH) / f64::from(SCREEN_HEIGHT);
-    format!("描き直し {} 個 / 画面の {percent:.1}%", dirty.len())
+    let sd = match reads.take() {
+        0 => String::new(),
+        n => format!("、SD {n} 回"),
+    };
+    format!("描き直し {} 個 / 画面の {percent:.1}%{sd}", dirty.len())
 }
 
 fn draw<C: Converter>(app: &App<C>, newline: &str, color: bool) -> String {
@@ -167,9 +190,13 @@ fn stty(args: &[&str]) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn run_terminal<C: Converter>(mut app: App<C>, path: Option<PathBuf>) -> io::Result<()> {
+fn run_terminal<C: Converter>(
+    mut app: App<C>,
+    path: Option<PathBuf>,
+    reads: &std::cell::Cell<usize>,
+) -> io::Result<()> {
     let _raw = RawMode::enter()?;
-    let mut status = describe(&app.refresh());
+    let mut status = describe(&app.refresh(), reads);
     loop {
         let mut out = format!("\x1b[H{}\r\n{status}\x1b[K", draw(&app, "\r\n", true));
         match app.screen().editor.caret() {
@@ -187,7 +214,7 @@ fn run_terminal<C: Converter>(mut app: App<C>, path: Option<PathBuf>) -> io::Res
         if effect.is_some_and(|e| perform(&mut app, &path, e)) {
             return Ok(());
         }
-        status = describe(&app.refresh());
+        status = describe(&app.refresh(), reads);
     }
 }
 

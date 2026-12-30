@@ -3,7 +3,7 @@
 use umbra_ime::{Dictionary, Word};
 
 use crate::classes::shares;
-use crate::eval::{convert, parallel};
+use crate::eval::{Method, convert, parallel};
 use crate::source::Source;
 
 /// ほかの語をつなげば同じ表記になる語を、後回しにする度合い。開発用データで選んだ値。
@@ -13,7 +13,8 @@ const COMPOSABLE_PENALTY: i32 = 1000;
 pub fn composable(source: &Source) -> Vec<bool> {
     parallel(&source.entries, |e| {
         e.reading.chars().nth(1).is_some()
-            && convert(&Without { source, len: e.reading.len() }, &e.reading) == e.surface
+            && convert(&Without { source, len: e.reading.len() }, &e.reading, Method::Lattice(0))
+                == e.surface
     })
 }
 
@@ -40,12 +41,16 @@ struct Without<'a> {
 }
 
 impl Dictionary for Without<'_> {
-    fn common_prefixes<'d>(&'d self, input: &str, found: &mut dyn FnMut(usize, Word<'d>)) {
+    fn common_prefixes(&self, input: &str, found: &mut dyn FnMut(usize, Word)) {
         self.source.common_prefixes(input, &mut |len, w| {
             if len != self.len {
                 found(len, w);
             }
         });
+    }
+
+    fn push_surface(&self, id: u32, reading: &str, out: &mut String) {
+        self.source.push_surface(id, reading, out);
     }
 
     fn connection_cost(&self, right_id: u16, left_id: u16) -> i16 {
