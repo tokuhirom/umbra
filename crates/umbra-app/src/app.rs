@@ -3,7 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use umbra_ed::{COLS, DOCK_ROWS, Editor, Found, Grid, Rect, Screen, Style, char_cells};
-use umbra_files::{Document, MAX_LEN, Picked, Picker, file_name, parent};
+use umbra_files::{MAX_LEN, Picked, Picker, file_name, parent};
 use umbra_hal::{Key, KeyEvent};
 use umbra_ime::{Converter, Ime, Mode, State};
 
@@ -66,9 +66,12 @@ pub struct App<C> {
 
 impl<C: Converter> App<C> {
     pub fn new(path: &str, text: &str, converter: C) -> Self {
+        let mut editor = Editor::new(text);
+        // 書いている途中で足りなくならないよう、本文の場所は初めに全部取っておく
+        editor.reserve(MAX_LEN);
         Self {
             path: path.into(),
-            editor: Editor::new(text),
+            editor,
             ime: Ime::new(converter),
             keymap: Keymap::default(),
             command_bar: false,
@@ -84,6 +87,10 @@ impl<C: Converter> App<C> {
 
     pub fn editor(&self) -> &Editor {
         &self.editor
+    }
+
+    pub fn editor_mut(&mut self) -> &mut Editor {
+        &mut self.editor
     }
 
     pub fn ime(&self) -> &Ime<C> {
@@ -127,11 +134,9 @@ impl<C: Converter> App<C> {
         self.path = path.into();
     }
 
-    /// 本文を差し替える。IME の状態は残る。
-    pub fn open(&mut self, document: Document) {
-        self.editor = Editor::new(document.text);
-        self.editor.set_cursor(document.cursor);
-        self.path = document.path;
+    /// 本文を `path` のものに入れ替え終えた。IME の状態は残る。
+    pub fn mark_opened(&mut self, path: &str) {
+        self.path = path.into();
         self.prompt = None;
         self.search = None;
         self.picker = None;

@@ -31,42 +31,34 @@ pub struct Desk<C, S> {
 impl<C: Converter, S: Storage> Desk<C, S> {
     /// 前回の続きを開く。なければ、名前のない空の文章で始める。
     pub fn resume(storage: S, converter: C) -> Self {
-        let mut shelf = Shelf::new(storage);
-        let document = shelf.resume();
-        let mut desk = Self::with_shelf(shelf, converter);
-        desk.keep_learned = true;
-        if let Some(document) = document {
-            desk.app.open(document);
+        let mut desk = Self::with_storage(storage, converter, true);
+        if desk.shelf.resume(desk.app.editor_mut()) {
+            desk.app.mark_opened(desk.shelf.path());
         }
         desk
     }
 
     /// `path` を開く。まだなければ、その名前の空の文章で始める。
     pub fn open(storage: S, converter: C, path: &str) -> Result<Self, String> {
-        let mut shelf = Shelf::new(storage);
-        let document = match shelf.open(path) {
-            Ok(document) => Some(document),
-            Err(OpenError::Missing) => {
-                shelf.open_new(path);
-                None
-            }
+        let mut desk = Self::blank(storage, converter);
+        match desk.shelf.open(path, desk.app.editor_mut()) {
+            Ok(()) => {}
+            Err(OpenError::Missing) => desk.shelf.open_new(path),
             Err(e) => return Err(open_error(&e)),
-        };
-        let mut desk = Self::with_shelf(shelf, converter);
-        if let Some(document) = document {
-            desk.app.open(document);
         }
+        desk.app.mark_opened(desk.shelf.path());
         Ok(desk)
     }
 
     /// 名前のない空の文章で始める。
     pub fn blank(storage: S, converter: C) -> Self {
-        Self::with_shelf(Shelf::new(storage), converter)
+        Self::with_storage(storage, converter, false)
     }
 
-    fn with_shelf(shelf: Shelf<S>, converter: C) -> Self {
-        let app = App::new(shelf.path(), "", converter);
-        let mut desk = Self { app, shelf, modified_at: None, keep_learned: false };
+    fn with_storage(storage: S, converter: C, keep_learned: bool) -> Self {
+        let app = App::new("", "", converter);
+        let shelf = Shelf::new(storage);
+        let mut desk = Self { app, shelf, modified_at: None, keep_learned };
         desk.load_learned();
         desk.load_words();
         desk
@@ -236,11 +228,14 @@ impl<C: Converter, S: Storage> Desk<C, S> {
         if !self.close() {
             return;
         }
-        match self.shelf.open(path) {
-            Ok(document) => {
-                self.app.open(document);
-                self.shelf.remember(self.app.editor().cursor());
-            }
+        let old = self.shelf.path().to_owned();
+        let result = self.shelf.open(path, self.app.editor_mut());
+        // 元のファイルに戻れたときは、一覧や入力欄を開いたままにする
+        if result.is_ok() || self.shelf.path() != old {
+            self.app.mark_opened(self.shelf.path());
+        }
+        match result {
+            Ok(()) => self.shelf.remember(self.app.editor().cursor()),
             Err(e) => self.app.notify(&open_error(&e)),
         }
     }
@@ -268,7 +263,11 @@ fn open_error<E>(error: &OpenError<E>) -> String {
     match error {
         OpenError::Missing => "ファイルが見つかりません",
         OpenError::NotText => "UTF-8 の文章ではないので開けません",
-        OpenError::TooLarge => "大きすぎて開けません (128KB まで)",
+        OpenError::TooLarge(len) => {
+            return format!("{}KB は大きすぎます (128KB まで)", len.div_ceil(1024));
+        }
+        OpenError::NotKept => "保存を確かめられないので切り替えません",
+        OpenError::Lost => "読めなくなりました。元の文章は保存済みです",
         OpenError::Incomplete | OpenError::Storage(_) => "ファイルを読めません",
     }
     .into()

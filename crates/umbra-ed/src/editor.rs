@@ -83,6 +83,26 @@ impl Editor {
         self.undo_limit = bytes;
     }
 
+    /// 本文が `bytes` になるまで、メモリを確保し直さないようにする。
+    pub fn reserve(&mut self, bytes: usize) {
+        self.buffer.reserve(bytes);
+    }
+
+    /// 本文を [`GapBuffer::load`] で入れ替え、カーソルと Undo の履歴も初めに戻す。
+    pub fn load<E>(
+        &mut self,
+        len: usize,
+        fill: impl FnOnce(&mut [u8]) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        self.undo = VecDeque::new();
+        self.undo_bytes = 0;
+        self.redo = Vec::new();
+        self.modified = false;
+        self.top = 0;
+        self.move_to(0);
+        self.buffer.load(len, fill)
+    }
+
     pub fn buffer(&self) -> &GapBuffer {
         &self.buffer
     }

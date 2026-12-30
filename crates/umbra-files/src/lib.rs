@@ -16,4 +16,4 @@ pub use lines::{append_line, read_lines};
 pub use memory::MemoryStorage;
 pub use name::{NameError, file_name, join, parent};
 pub use picker::{Entry, Picked, Picker};
-pub use shelf::{CreateError, Document, MAX_LEN, OpenError, Shelf};
+pub use shelf::{CreateError, MAX_LEN, OpenError, Shelf};
