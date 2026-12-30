@@ -5,8 +5,6 @@
 
 pub mod classes;
 pub mod eval;
-pub mod heuristic;
 pub mod image;
-pub mod open;
 pub mod select;
 pub mod source;

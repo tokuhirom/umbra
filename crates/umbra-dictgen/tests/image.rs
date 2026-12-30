@@ -1,11 +1,13 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use umbra_dictgen::classes::cluster;
-use umbra_dictgen::eval::{Miss, convert, miss};
-use umbra_dictgen::heuristic::{Unigram, longest_match};
-use umbra_dictgen::image::{Image, build};
-use umbra_dictgen::open;
+use umbra_dictgen::eval::{Method, Miss, convert, miss};
+use umbra_dictgen::image::build;
 use umbra_dictgen::select::{composable, rank};
 use umbra_dictgen::source::{Entry, Matrix, Source};
-use umbra_ime::Dictionary;
+use umbra_ime::image::{BLOCK_LEN, BlockCache, BlockReader, ImageDictionary, WordStore, index_len};
+use umbra_ime::{Converter, Dictionary, LatticeConverter};
 
 const NOUN: u16 = 1;
 const PARTICLE: u16 = 2;
@@ -47,16 +49,18 @@ fn source() -> Source {
     Source::new(entries, Matrix { lefts: 5, costs }, functional, NOUN)
 }
 
-fn image(source: &Source) -> Image {
+fn image(source: &Source) -> Vec<u8> {
     let all: Vec<usize> = (0..source.entries.len()).collect();
-    Image::new(build(source, &cluster(&source.matrix, 4, NOUN), &all)).unwrap()
+    build(source, &cluster(&source.matrix, 4, NOUN), &all)
 }
 
 fn found<D: Dictionary>(dict: &D, input: &str) -> Vec<(usize, String, bool, i32)> {
     let mut words = Vec::new();
     dict.common_prefixes(input, &mut |len, w| {
+        let mut surface = String::new();
+        dict.push_surface(w.id, &input[..len], &mut surface);
         // コストは 64 刻みに丸められる
-        words.push((len, w.surface.to_string(), w.functional, (i32::from(w.cost) + 32) / 64));
+        words.push((len, surface, w.functional, (i32::from(w.cost) + 32) / 64));
     });
     words.sort();
     words
@@ -65,7 +69,8 @@ fn found<D: Dictionary>(dict: &D, input: &str) -> Vec<(usize, String, bool, i32)
 #[test]
 fn image_returns_every_word_of_the_source() {
     let source = source();
-    let image = image(&source);
+    let bytes = image(&source);
+    let image = ImageDictionary::from_bytes(&bytes).unwrap();
     for input in source.entries.iter().map(|e| e.reading.as_str()).chain(["わたしはのむ", "ん", ""])
     {
         assert_eq!(found(&image, input), found(&source, input), "{input}");
@@ -84,26 +89,90 @@ fn clustering_merges_ids_that_connect_alike() {
 #[test]
 fn every_method_converts_with_the_image() {
     let source = source();
-    let image = image(&source);
+    let bytes = image(&source);
+    let image = ImageDictionary::from_bytes(&bytes).unwrap();
     let (input, expected) = ("わたしはこーひーをのむ", "私はコーヒーを飲む");
-    assert_eq!(convert(&source, input), expected);
-    assert_eq!(convert(&image, input), expected);
-    assert_eq!(open::convert(&image, input, 0), expected);
+    assert_eq!(convert(&source, input, Method::Lattice(0)), expected);
+    for method in [Method::Lattice(0), Method::Longest(1), Method::Longest(4)] {
+        assert_eq!(convert(&image, input, method), expected, "{method:?}");
+        assert_eq!(convert(&image, "", method), "");
+    }
+}
+
+#[test]
+fn doubtful_words_stay_in_kana_and_offer_the_kanji_next() {
+    let bytes = image(&source());
+    let image = ImageDictionary::from_bytes(&bytes).unwrap();
+    let segments =
+        LatticeConverter::new(image).with_open_margin(500).convert("わたしはこーひーをのむ");
+    let surfaces: Vec<&str> = segments.iter().map(|s| s.surface()).collect();
     // 「飲む」と「呑む」はコストの差が小さい
-    assert_eq!(open::convert(&image, input, 500), "私はコーヒーをのむ");
-    let matrix = image.matrix();
-    let light = Unigram::new(image, &matrix, 0);
-    assert_eq!(convert(&light, input), expected);
-    assert_eq!(longest_match(&light, input, 2), expected);
-    assert_eq!(longest_match(&light, "", 2), "");
+    assert_eq!(surfaces, ["私は", "コーヒーを", "のむ"]);
+    assert_eq!(segments[2].candidates, ["のむ", "飲む", "呑む", "ノム"]);
+}
+
+struct Card {
+    words: Vec<u8>,
+    broken: Rc<Cell<bool>>,
+}
+
+impl BlockReader for Card {
+    fn read(&mut self, block: u32, buf: &mut [u8; BLOCK_LEN]) -> bool {
+        let from = block as usize * BLOCK_LEN;
+        let end = self.words.len().min(from + BLOCK_LEN);
+        buf[..end - from].copy_from_slice(&self.words[from..end]);
+        !self.broken.get()
+    }
+}
+
+#[test]
+fn words_can_be_read_from_a_card() {
+    let bytes = image(&source());
+    let (index, words) = bytes.split_at(index_len(&bytes).unwrap());
+    let input = "わたしはこーひーをのむ";
+    let broken = Rc::new(Cell::new(false));
+    let card = Card { words: words.to_vec(), broken: broken.clone() };
+    let dict = ImageDictionary::new(index, BlockCache::<_, 1>::new(card)).unwrap();
+    assert_eq!(convert(&dict, input, Method::Lattice(0)), "私はコーヒーを飲む");
+
+    // 別の版のカードは受け付けない
+    let mut other = words.to_vec();
+    other[0] ^= 1;
+    let card = Card { words: other, broken: broken.clone() };
+    assert!(ImageDictionary::new(index, BlockCache::<_, 1>::new(card)).is_none());
+}
+
+#[test]
+fn a_removed_card_leaves_the_reading_unconverted() {
+    let mut source = source();
+    // 残っているブロックだけでは済まない大きさにする
+    for i in 0..400 {
+        let kana: String =
+            [i / 20, i % 20].map(|n| char::from_u32(0x3042 + n).unwrap()).iter().collect();
+        let word = source.entries[0].clone();
+        source.entries.push(Entry { reading: kana.clone() + "ん", surface: kana + "語", ..word });
+    }
+    let source = Source::new(source.entries, source.matrix, source.functional, NOUN);
+    let bytes = image(&source);
+    let (index, words) = bytes.split_at(index_len(&bytes).unwrap());
+    assert!(words.len() > 2 * BLOCK_LEN);
+    let broken = Rc::new(Cell::new(false));
+    let card = Card { words: words.to_vec(), broken: broken.clone() };
+    let dict = ImageDictionary::new(index, BlockCache::<_, 1>::new(card)).unwrap();
+    broken.set(true);
+    let input = "わたしはこーひーをのむ";
+    // 1 ブロックだけの RAM を、読めない場所を読もうとして空にする
+    assert_eq!(dict.word_store().byte(words.len() - 1), None);
+    assert_eq!(convert(&dict, input, Method::Lattice(0)), input);
 }
 
 #[test]
 fn rejects_broken_images() {
-    let mut bytes = image(&source()).bytes().to_vec();
+    let mut bytes = image(&source());
     bytes.pop();
-    assert!(Image::new(bytes).is_none());
-    assert!(Image::new(Vec::new()).is_none());
+    assert!(ImageDictionary::from_bytes(&bytes).is_none());
+    assert!(ImageDictionary::from_bytes(&bytes[..10]).is_none());
+    assert!(ImageDictionary::from_bytes(&[]).is_none());
 }
 
 #[test]

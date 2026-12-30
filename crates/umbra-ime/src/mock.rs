@@ -1,5 +1,7 @@
 //! 動作確認用の小さな辞書。コストは手で決めた仮の値。
 
+use alloc::string::String;
+
 use crate::dict::{Dictionary, Word};
 
 const NOUN: u16 = 1;
@@ -67,19 +69,18 @@ const WORDS: &[(&str, &str, u16, i16)] = &[
 pub struct MockDictionary;
 
 impl Dictionary for MockDictionary {
-    fn common_prefixes<'d>(&'d self, input: &str, found: &mut dyn FnMut(usize, Word<'d>)) {
-        for &(reading, surface, id, cost) in WORDS {
+    fn common_prefixes(&self, input: &str, found: &mut dyn FnMut(usize, Word)) {
+        for (i, &(reading, _, id, cost)) in WORDS.iter().enumerate() {
             if input.starts_with(reading) {
-                let word = Word {
-                    surface,
-                    cost,
-                    left_id: id,
-                    right_id: id,
-                    functional: matches!(id, PARTICLE | AUX),
-                };
+                let functional = matches!(id, PARTICLE | AUX);
+                let word = Word { id: i as u32, cost, left_id: id, right_id: id, functional };
                 found(reading.len(), word);
             }
         }
+    }
+
+    fn push_surface(&self, id: u32, _reading: &str, out: &mut String) {
+        out.push_str(WORDS[id as usize].1);
     }
 
     fn connection_cost(&self, right_id: u16, left_id: u16) -> i16 {

@@ -122,10 +122,6 @@ impl Source {
         }
         Ok(Self::new(entries, Matrix { lefts, costs }, functional, unknown_id))
     }
-
-    pub fn words(&self, reading: &str) -> &[Entry] {
-        self.index.get(reading).map_or(&[], |&(a, b)| &self.entries[a..b])
-    }
 }
 
 /// ローマ字入力の読みに現れる文字。記号そのものを読みにした語は対象外にする。
@@ -134,17 +130,18 @@ fn typable(c: char) -> bool {
 }
 
 impl Dictionary for Source {
-    fn common_prefixes<'d>(&'d self, input: &str, found: &mut dyn FnMut(usize, Word<'d>)) {
+    fn common_prefixes(&self, input: &str, found: &mut dyn FnMut(usize, Word)) {
         for (at, c) in input.char_indices() {
             let len = at + c.len_utf8();
             if len > self.longest {
                 break;
             }
-            for e in self.words(&input[..len]) {
+            let Some(&(from, to)) = self.index.get(&input[..len]) else { continue };
+            for (id, e) in (from..to).zip(&self.entries[from..to]) {
                 found(
                     len,
                     Word {
-                        surface: &e.surface,
+                        id: id as u32,
                         cost: e.cost,
                         left_id: e.left,
                         right_id: e.right,
@@ -153,6 +150,10 @@ impl Dictionary for Source {
                 );
             }
         }
+    }
+
+    fn push_surface(&self, id: u32, _reading: &str, out: &mut String) {
+        out.push_str(&self.entries[id as usize].surface);
     }
 
     fn connection_cost(&self, right_id: u16, left_id: u16) -> i16 {
