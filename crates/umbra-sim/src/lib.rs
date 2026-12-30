@@ -4,11 +4,13 @@
 //! `no_std` のクレートへ切り出せるよう、`std` 固有の機能を使っていない。
 
 mod app;
+mod frame;
 mod keymap;
 mod options;
 mod script;
 
 pub use app::{App, Effect};
+pub use frame::Frame;
 pub use keymap::Keymap;
-pub use options::{Method, Options};
+pub use options::{Converters, Method, Options};
 pub use script::parse_script;
