@@ -35,6 +35,8 @@ pub enum Action {
     /// 変換開始、変換中なら次の候補。
     Convert,
     PrevCandidate,
+    /// カタカナにする。変換中は注目文節だけを変え、続けるとひらがなにも切り替わる。
+    Kana,
     FocusPrev,
     FocusNext,
     ShrinkSegment,
@@ -160,6 +162,14 @@ impl<C: Converter> Ime<C> {
                 self.focus = 0;
                 self.state = State::Converting;
             }
+            Action::Kana => {
+                romaji::flush(&mut self.pending, &mut self.reading);
+                let mut segment = self.converter.convert_as_one(self.front());
+                segment.select_katakana();
+                self.segments = alloc::vec![segment];
+                self.focus = 0;
+                self.state = State::Converting;
+            }
             Action::Commit => {
                 return Response { consumed: true, commit: self.take_commit() };
             }
@@ -194,6 +204,7 @@ impl<C: Converter> Ime<C> {
             }
             Action::Convert => segment.selected = (segment.selected + 1) % count,
             Action::PrevCandidate => segment.selected = (segment.selected + count - 1) % count,
+            Action::Kana => segment.select_next_kana(),
             Action::FocusPrev => self.focus = self.focus.saturating_sub(1),
             Action::FocusNext => self.focus = (self.focus + 1).min(self.segments.len() - 1),
             Action::ShrinkSegment => self.resize(false),
@@ -216,14 +227,18 @@ impl<C: Converter> Ime<C> {
         self.state = State::Preedit;
     }
 
-    /// 読みの先頭から [`MAX_CONVERT_CHARS`] 文字までを変換する。
+    /// 読みの先頭から [`MAX_CONVERT_CHARS`] 文字まで。
+    fn front(&self) -> &str {
+        let cut = self.reading.char_indices().nth(MAX_CONVERT_CHARS);
+        &self.reading[..cut.map_or(self.reading.len(), |(i, _)| i)]
+    }
+
+    /// [`Ime::front`] を変換する。
     fn convert_front(&self) -> Vec<Segment> {
-        let Some((cut, _)) = self.reading.char_indices().nth(MAX_CONVERT_CHARS) else {
-            return self.converter.convert(&self.reading);
-        };
-        let mut segments = self.converter.convert(&self.reading[..cut]);
+        let front = self.front();
+        let mut segments = self.converter.convert(front);
         // 最後の文節は途中で切れているかもしれないので、残りの読みに回す
-        if segments.len() > 1 {
+        if front.len() < self.reading.len() && segments.len() > 1 {
             segments.pop();
         }
         segments

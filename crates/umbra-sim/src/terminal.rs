@@ -152,6 +152,7 @@ fn read_escape() -> io::Result<Option<KeyEvent>> {
         (b'P', _) | (b'~', "11") => Key::F(1),
         (b'Q', _) | (b'~', "12") => Key::F(2),
         (b'R', _) | (b'~', "13") => Key::F(3),
+        (b'S', _) | (b'~', "14") => Key::F(4),
         (b'~', "3") => Key::Delete,
         _ => return Ok(None),
     };

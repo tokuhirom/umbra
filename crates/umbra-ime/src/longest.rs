@@ -40,21 +40,31 @@ impl<D: Dictionary> Converter for LongestMatchConverter<D> {
         let mut segments = Vec::new();
         while let Some(first) = search.best(self.segments, at, right_id).first {
             let first = search.heads[&at][first].clone();
-            segments.push(build_segment(&self.dict, &reading[at..first.end], [first.surface]));
+            let stem = first.stem_end - at;
+            segments.push(build_segment(
+                &self.dict,
+                &reading[at..first.end],
+                stem,
+                [first.surface],
+            ));
             (at, right_id) = (first.end, first.right_id);
         }
         segments
     }
 
     fn convert_as_one(&self, reading: &str) -> Segment {
-        let best = self.convert(reading).iter().map(Segment::surface).collect();
-        build_segment(&self.dict, reading, [best])
+        let segments = self.convert(reading);
+        let best = segments.iter().map(Segment::surface).collect();
+        let suffix = segments.last().map_or(0, |s| s.reading.len() - s.stem);
+        build_segment(&self.dict, reading, reading.len() - suffix, [best])
     }
 }
 
 /// 自立語 1 つと、それに続く付属語の並び。
 #[derive(Debug, Clone)]
 struct Bunsetsu {
+    /// 自立語の終わり。
+    stem_end: usize,
     end: usize,
     left_id: u16,
     right_id: u16,
@@ -136,7 +146,8 @@ impl<D: Dictionary> Search<'_, D> {
             let mut surface = String::new();
             dict.push_surface(w.id, &input[start..end], &mut surface);
             let cost = self.cost(w.cost, w.left_id);
-            let new = Bunsetsu { end, left_id: w.left_id, right_id: w.right_id, surface, cost };
+            let (left_id, right_id) = (w.left_id, w.right_id);
+            let new = Bunsetsu { stem_end: end, end, left_id, right_id, surface, cost };
             if w.functional { functional.push(new) } else { add(&mut list, new) }
         });
         // 付属語から始まるのは、自立語が 1 つも見つからないときだけ
@@ -146,6 +157,7 @@ impl<D: Dictionary> Search<'_, D> {
         if list.is_empty() {
             let (id, cost) = dict.unknown();
             list.extend(input[start..].chars().next().map(|c| Bunsetsu {
+                stem_end: start + c.len_utf8(),
                 end: start + c.len_utf8(),
                 left_id: id,
                 right_id: id,
@@ -167,7 +179,9 @@ impl<D: Dictionary> Search<'_, D> {
                         dict.push_surface(w.id, &input[at..end], &mut surface);
                         let cost = b.cost + self.cost(w.cost, w.left_id);
                         let (left_id, right_id) = (b.left_id, w.right_id);
-                        add(&mut list, Bunsetsu { end, left_id, right_id, surface, cost });
+                        let stem_end = b.stem_end;
+                        let new = Bunsetsu { stem_end, end, left_id, right_id, surface, cost };
+                        add(&mut list, new);
                     }
                 }
             });

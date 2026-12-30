@@ -11,6 +11,8 @@ use crate::image::to_katakana;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
     pub reading: String,
+    /// 読みのうち、後ろの付属語を除いた部分のバイト長。付属語だけの文節では全体。
+    pub stem: usize,
     pub candidates: Vec<String>,
     pub selected: usize,
 }
@@ -18,6 +20,30 @@ pub struct Segment {
 impl Segment {
     pub fn surface(&self) -> &str {
         &self.candidates[self.selected]
+    }
+
+    /// かなの表記を「付属語を除いてカタカナ → 全体をカタカナ → ひらがな」の順に選ぶ。
+    pub(crate) fn select_next_kana(&mut self) {
+        let forms =
+            [self.katakana(self.stem), self.katakana(self.reading.len()), self.reading.clone()];
+        // 付属語がなければ最初の 2 つは同じなので、後ろから探して飛ばす
+        let current = forms.iter().rposition(|f| f == self.surface());
+        let next = current.map_or(0, |i| (i + 1) % forms.len());
+        self.select(&forms[next]);
+    }
+
+    pub(crate) fn select_katakana(&mut self) {
+        self.select(&self.katakana(self.reading.len()));
+    }
+
+    /// かなの表記は必ず候補にある。
+    fn select(&mut self, surface: &str) {
+        self.selected = self.candidates.iter().position(|c| c == surface).unwrap_or(self.selected);
+    }
+
+    /// 先頭から `len` バイトをカタカナにした表記。
+    fn katakana(&self, len: usize) -> String {
+        katakana(&self.reading, len)
     }
 }
 
@@ -90,12 +116,13 @@ impl<D: Dictionary> Converter for LatticeConverter<D> {
 impl<D: Dictionary> LatticeConverter<D> {
     fn segment(&self, input: &str, words: &[PathWord]) -> Segment {
         let (Some(first), Some(last)) = (words.first(), words.last()) else {
-            return build_segment(&self.dict, "", [String::new()]);
+            return build_segment(&self.dict, "", 0, [String::new()]);
         };
+        let stem = words.iter().rfind(|w| !w.functional).map_or(0, |w| w.end() - first.start);
         // 開いた表記を先頭に、開く前の表記を次に出す
         let opened = words.iter().map(|w| if w.doubtful { w.reading } else { &w.surface });
         let best = [opened.collect(), words.iter().map(|w| w.surface.as_str()).collect()];
-        build_segment(&self.dict, &input[first.start..last.start + last.reading.len()], best)
+        build_segment(&self.dict, &input[first.start..last.end()], stem, best)
     }
 }
 
@@ -106,6 +133,12 @@ struct PathWord<'a> {
     functional: bool,
     unknown: bool,
     doubtful: bool,
+}
+
+impl PathWord<'_> {
+    fn end(&self) -> usize {
+        self.start + self.reading.len()
+    }
 }
 
 const NONE: u32 = u32::MAX;
@@ -327,10 +360,17 @@ impl<'a, D: Dictionary> Lattice<'a, D> {
     }
 }
 
-/// `best` を先頭に、辞書の候補とかなを並べる。
+/// 先頭から `len` バイトをカタカナにし、残りはそのまま足す。
+fn katakana(reading: &str, len: usize) -> String {
+    let (stem, rest) = reading.split_at(len);
+    stem.chars().map(to_katakana).chain(rest.chars()).collect()
+}
+
+/// `best` を先頭に、辞書の候補とかなを並べる。`stem` は付属語を除いた長さ (0 なら付属語だけ)。
 pub(crate) fn build_segment<D: Dictionary>(
     dict: &D,
     reading: &str,
+    stem: usize,
     best: impl IntoIterator<Item = String>,
 ) -> Segment {
     let functional = functional_suffixes(dict, reading);
@@ -347,14 +387,15 @@ pub(crate) fn build_segment<D: Dictionary>(
         dict.push_surface(id, &reading[..len], &mut surface);
         surface + &reading[len..]
     });
-    let kana = [reading.to_string(), reading.chars().map(to_katakana).collect()];
+    let stem = if stem == 0 { reading.len() } else { stem };
+    let kana = [reading.to_string(), katakana(reading, stem), katakana(reading, reading.len())];
     let mut candidates = Vec::new();
     for c in best.into_iter().chain(words).chain(kana) {
         if !candidates.contains(&c) {
             candidates.push(c);
         }
     }
-    Segment { reading: reading.to_string(), candidates, selected: 0 }
+    Segment { reading: reading.to_string(), stem, candidates, selected: 0 }
 }
 
 /// 位置ごとに、そこから最後までを付属語だけで埋められるか (最後の位置は真)。
