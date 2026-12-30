@@ -19,5 +19,5 @@ jobs:
       - run: cargo +stable fmt --all --check
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo +stable test --workspace --locked
-      - run: cargo +stable check --locked --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-app
+      - run: cargo +stable check --locked --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-files -p umbra-app
       - run: cargo +stable check --locked --target wasm32-unknown-unknown -p umbra-web

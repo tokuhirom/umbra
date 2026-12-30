@@ -48,7 +48,7 @@ fn types_converts_and_commits_a_sentence() {
     }
     assert_eq!(app.ime().state(), State::Converting);
     assert_eq!(dock(&app, 0), "私の なまえは 中野です");
-    assert_eq!(dock(&app, 1), "私の わたしの ワタシノ");
+    assert_eq!(dock(&app, 1), "私の わたしの ワタシの ワタシノ");
 
     // 確定で本文 1 行ぶんとドック、ステータスの未保存マークが変わる
     let dirty = press(&mut app, "<enter>");
@@ -60,6 +60,15 @@ fn types_converts_and_commits_a_sentence() {
     assert_eq!(body, [Rect { x: 0, y: EDITOR_TOP, width: 168, height: 16 }]);
     assert!(status(&app).starts_with("test.md*"));
     assert_eq!((dock(&app, 0), dock(&app, 1)), (String::new(), String::new()));
+}
+
+#[test]
+fn f4_switches_to_katakana() {
+    let mut app = app("");
+    press(&mut app, "<f4>watashi<f4>no<space><enter>");
+    assert_eq!(app.editor().text(), "ワタシの");
+    press(&mut app, "amehenkan<space><right><f4><enter>");
+    assert_eq!(app.editor().text(), "ワタシの雨ヘンカン");
 }
 
 #[test]
@@ -127,12 +136,13 @@ fn command_bar_runs_undo_redo_save_and_quit() {
     press(&mut app, "r<esc>");
     assert_eq!(app.editor().text(), "雨");
 
-    // 未保存なら終了前に 1 回確認する
-    assert_eq!(last(&mut app, "<esc>q"), None);
-    assert_eq!(last(&mut app, "q"), Some(Effect::Quit));
     assert_eq!(last(&mut app, "<esc>s"), Some(Effect::Save));
-    app.mark_saved();
     assert_eq!(last(&mut app, "<esc>q"), Some(Effect::Quit));
+    // 保存できずに終われなかったときだけ、捨てて終われる
+    app.warn_unsaved();
+    assert_eq!(last(&mut app, "<esc><esc>q"), Some(Effect::Quit));
+    app.warn_unsaved();
+    assert_eq!(last(&mut app, "q"), Some(Effect::QuitWithoutSaving));
 }
 
 #[test]
@@ -178,4 +188,50 @@ fn rest_of_a_long_reading_can_be_converted_next() {
     assert!(!rest.is_empty() && "きょうは".repeat(15).ends_with(&rest), "{rest}");
     press(&mut app, "<space><enter>");
     assert_eq!(app.editor().text(), "今日は".repeat(15));
+}
+
+#[test]
+fn searches_for_converted_words() {
+    let text = "雨の日。\n私の名前。\n雨の音。";
+    let mut app = app(text);
+    press(&mut app, "<esc>fame<space>");
+    // 変換中の候補はドックに、確定した語は入力欄に出る
+    assert_eq!(dock(&app, 0), "雨");
+    press(&mut app, "<enter>");
+    assert!(status(&app).starts_with("検索: 雨"));
+    assert_eq!(app.screen().editor.caret(), None);
+    press(&mut app, "<enter>");
+    assert_eq!((app.editor().cursor(), dock(&app, 0).as_str()), (0, "1/2 雨"));
+    press(&mut app, "<down>");
+    let last = text.rfind('雨').unwrap();
+    assert_eq!((app.editor().cursor(), dock(&app, 0).as_str()), (last, "2/2 雨"));
+    press(&mut app, "<down>");
+    assert_eq!(dock(&app, 0), "1/2 端から続けて 雨");
+
+    // Enter はその場に残り、Esc は探す前の場所に戻る
+    press(&mut app, "<up><enter>");
+    assert_eq!((app.editor().cursor(), dock(&app, 0).as_str()), (last, ""));
+    press(&mut app, "<home><esc>f<enter><down>");
+    assert_eq!(app.editor().cursor(), 0);
+    press(&mut app, "<esc>");
+    assert_eq!(app.editor().cursor(), last);
+    assert_eq!(app.editor().text(), text);
+    assert!(!app.editor().is_modified());
+
+    // 見ている途中で打ち始めた文字は、その場所に入る
+    press(&mut app, "<esc>f<enter>- ");
+    assert_eq!(app.editor().text(), "雨の日。\n私の名前。\n- 雨の音。");
+}
+
+#[test]
+fn search_prompt_stays_open_when_nothing_is_found() {
+    let mut app = app("本文");
+    press(&mut app, "<esc>f<enter>");
+    assert!(status(&app).starts_with("検索: "));
+    press(&mut app, "ame<enter><enter>");
+    assert_eq!(dock(&app, 0), "見つかりません: あめ");
+    assert!(status(&app).starts_with("検索: "));
+    press(&mut app, "<esc>");
+    assert!(status(&app).starts_with("test.md "));
+    assert_eq!(app.editor().text(), "本文");
 }

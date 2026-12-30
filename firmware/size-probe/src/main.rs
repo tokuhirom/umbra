@@ -69,13 +69,9 @@ async fn main(spawner: Spawner) {
         let keyboard = board::KeyboardI2c::new(p.I2C1, p.PIN_7, p.PIN_6);
         #[cfg(feature = "sd")]
         let card = card::Card::new(p.SPI0, p.PIN_18, p.PIN_19, p.PIN_16, p.PIN_17);
-        app::run(
-            display,
-            keyboard,
-            #[cfg(feature = "sd")]
-            card,
-        )
-        .await;
+        #[cfg(not(feature = "sd"))]
+        let card = umbra_files::MemoryStorage::default();
+        app::run(display, keyboard, card).await;
     }
     #[cfg(not(feature = "app"))]
     loop {

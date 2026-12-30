@@ -6,18 +6,52 @@ use alloc::vec::Vec;
 
 use crate::dict::{Dictionary, Word};
 use crate::image::to_katakana;
+use crate::personal::{Overlay, Personal, word_in};
 
 /// 変換中の 1 文節。`candidates` は必ず 1 つ以上ある。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
     pub reading: String,
+    /// 読みのうち、後ろの付属語を除いた部分のバイト長。付属語だけの文節では全体。
+    pub stem: usize,
     pub candidates: Vec<String>,
     pub selected: usize,
+    /// 区切りを直した文節か。
+    pub resized: bool,
 }
 
 impl Segment {
     pub fn surface(&self) -> &str {
         &self.candidates[self.selected]
+    }
+
+    /// 変換器が最初に出した結果から、利用者が直したか。
+    pub fn is_corrected(&self) -> bool {
+        self.resized || self.selected != 0
+    }
+
+    /// かなの表記を「付属語を除いてカタカナ → 全体をカタカナ → ひらがな」の順に選ぶ。
+    pub(crate) fn select_next_kana(&mut self) {
+        let forms =
+            [self.katakana(self.stem), self.katakana(self.reading.len()), self.reading.clone()];
+        // 付属語がなければ最初の 2 つは同じなので、後ろから探して飛ばす
+        let current = forms.iter().rposition(|f| f == self.surface());
+        let next = current.map_or(0, |i| (i + 1) % forms.len());
+        self.select(&forms[next]);
+    }
+
+    pub(crate) fn select_katakana(&mut self) {
+        self.select(&self.katakana(self.reading.len()));
+    }
+
+    /// かなの表記は必ず候補にある。
+    fn select(&mut self, surface: &str) {
+        self.selected = self.candidates.iter().position(|c| c == surface).unwrap_or(self.selected);
+    }
+
+    /// 先頭から `len` バイトをカタカナにした表記。
+    fn katakana(&self, len: usize) -> String {
+        katakana(&self.reading, len)
     }
 }
 
@@ -25,20 +59,27 @@ impl Segment {
 pub trait Converter {
     /// 読みを文節に区切って変換する。`reading` が空なら空を返し、
     /// それ以外では各文節の読みをつなぐと `reading` に一致すること。
-    fn convert(&self, reading: &str) -> Vec<Segment>;
+    fn convert(&self, reading: &str, personal: &Personal) -> Vec<Segment>;
 
     /// 区切りを変えずに、読み全体を 1 文節として変換する (文節伸縮で使う)。
-    fn convert_as_one(&self, reading: &str) -> Segment;
+    fn convert_as_one(&self, reading: &str, personal: &Personal) -> Segment;
+
+    /// 選んだ表記のもとになった語の (読み, 表記)。覚える価値のない語なら `None`。
+    fn word_in(&self, segment: &Segment, personal: &Personal) -> Option<(String, String)>;
 }
 
 /// 動かしたまま方式を切り替えられるようにする。
 impl<C: Converter + ?Sized> Converter for Box<C> {
-    fn convert(&self, reading: &str) -> Vec<Segment> {
-        (**self).convert(reading)
+    fn convert(&self, reading: &str, personal: &Personal) -> Vec<Segment> {
+        (**self).convert(reading, personal)
     }
 
-    fn convert_as_one(&self, reading: &str) -> Segment {
-        (**self).convert_as_one(reading)
+    fn convert_as_one(&self, reading: &str, personal: &Personal) -> Segment {
+        (**self).convert_as_one(reading, personal)
+    }
+
+    fn word_in(&self, segment: &Segment, personal: &Personal) -> Option<(String, String)> {
+        (**self).word_in(segment, personal)
     }
 }
 
@@ -64,8 +105,9 @@ impl<D: Dictionary> LatticeConverter<D> {
 }
 
 impl<D: Dictionary> Converter for LatticeConverter<D> {
-    fn convert(&self, reading: &str) -> Vec<Segment> {
-        let words = Lattice::new(&self.dict, reading, self.open_margin).best_path();
+    fn convert(&self, reading: &str, personal: &Personal) -> Vec<Segment> {
+        let dict = Overlay { dict: &self.dict, personal };
+        let words = Lattice::new(&dict, reading, self.open_margin).best_path();
         let mut segments = Vec::new();
         let mut first = 0;
         for i in 1..=words.len() {
@@ -74,29 +116,34 @@ impl<D: Dictionary> Converter for LatticeConverter<D> {
                 w.functional || (w.unknown && words[i - 1].unknown)
             });
             if !joins {
-                segments.push(self.segment(reading, &words[first..i]));
+                segments.push(segment(&dict, reading, &words[first..i]));
                 first = i;
             }
         }
         segments
     }
 
-    fn convert_as_one(&self, reading: &str) -> Segment {
-        let words = Lattice::new(&self.dict, reading, self.open_margin).best_path();
-        self.segment(reading, &words)
+    fn convert_as_one(&self, reading: &str, personal: &Personal) -> Segment {
+        let dict = Overlay { dict: &self.dict, personal };
+        let words = Lattice::new(&dict, reading, self.open_margin).best_path();
+        segment(&dict, reading, &words)
+    }
+
+    fn word_in(&self, segment: &Segment, personal: &Personal) -> Option<(String, String)> {
+        let dict = Overlay { dict: &self.dict, personal };
+        word_in(&dict, segment)
     }
 }
 
-impl<D: Dictionary> LatticeConverter<D> {
-    fn segment(&self, input: &str, words: &[PathWord]) -> Segment {
-        let (Some(first), Some(last)) = (words.first(), words.last()) else {
-            return build_segment(&self.dict, "", [String::new()]);
-        };
-        // 開いた表記を先頭に、開く前の表記を次に出す
-        let opened = words.iter().map(|w| if w.doubtful { w.reading } else { &w.surface });
-        let best = [opened.collect(), words.iter().map(|w| w.surface.as_str()).collect()];
-        build_segment(&self.dict, &input[first.start..last.start + last.reading.len()], best)
-    }
+fn segment<D: Dictionary>(dict: &D, input: &str, words: &[PathWord]) -> Segment {
+    let (Some(first), Some(last)) = (words.first(), words.last()) else {
+        return build_segment(dict, "", 0, [String::new()]);
+    };
+    let stem = words.iter().rfind(|w| !w.functional).map_or(0, |w| w.end() - first.start);
+    // 開いた表記を先頭に、開く前の表記を次に出す
+    let opened = words.iter().map(|w| if w.doubtful { w.reading } else { &w.surface });
+    let best = [opened.collect(), words.iter().map(|w| w.surface.as_str()).collect()];
+    build_segment(dict, &input[first.start..last.end()], stem, best)
 }
 
 struct PathWord<'a> {
@@ -106,6 +153,12 @@ struct PathWord<'a> {
     functional: bool,
     unknown: bool,
     doubtful: bool,
+}
+
+impl PathWord<'_> {
+    fn end(&self) -> usize {
+        self.start + self.reading.len()
+    }
 }
 
 const NONE: u32 = u32::MAX;
@@ -327,10 +380,17 @@ impl<'a, D: Dictionary> Lattice<'a, D> {
     }
 }
 
-/// `best` を先頭に、辞書の候補とかなを並べる。
+/// 先頭から `len` バイトをカタカナにし、残りはそのまま足す。
+fn katakana(reading: &str, len: usize) -> String {
+    let (stem, rest) = reading.split_at(len);
+    stem.chars().map(to_katakana).chain(rest.chars()).collect()
+}
+
+/// `best` を先頭に、辞書の候補とかなを並べる。`stem` は付属語を除いた長さ (0 なら付属語だけ)。
 pub(crate) fn build_segment<D: Dictionary>(
     dict: &D,
     reading: &str,
+    stem: usize,
     best: impl IntoIterator<Item = String>,
 ) -> Segment {
     let functional = functional_suffixes(dict, reading);
@@ -341,24 +401,32 @@ pub(crate) fn build_segment<D: Dictionary>(
         }
     });
     found.sort_by_key(|&(cost, ..)| cost);
+    // 学習で 1 位にならなかった語も、次の候補で選べるようにする
+    let mut learned = Vec::new();
+    dict.learned_prefixes(reading, &mut |len, surface| {
+        if functional[len] {
+            learned.push([surface, &reading[len..]].concat());
+        }
+    });
 
     let words = found.into_iter().map(|(_, len, id)| {
         let mut surface = String::new();
         dict.push_surface(id, &reading[..len], &mut surface);
         surface + &reading[len..]
     });
-    let kana = [reading.to_string(), reading.chars().map(to_katakana).collect()];
+    let stem = if stem == 0 { reading.len() } else { stem };
+    let kana = [reading.to_string(), katakana(reading, stem), katakana(reading, reading.len())];
     let mut candidates = Vec::new();
-    for c in best.into_iter().chain(words).chain(kana) {
+    for c in best.into_iter().chain(learned).chain(words).chain(kana) {
         if !candidates.contains(&c) {
             candidates.push(c);
         }
     }
-    Segment { reading: reading.to_string(), candidates, selected: 0 }
+    Segment { reading: reading.to_string(), stem, candidates, selected: 0, resized: false }
 }
 
 /// 位置ごとに、そこから最後までを付属語だけで埋められるか (最後の位置は真)。
-fn functional_suffixes<D: Dictionary>(dict: &D, text: &str) -> Vec<bool> {
+pub(crate) fn functional_suffixes<D: Dictionary>(dict: &D, text: &str) -> Vec<bool> {
     let mut reachable = alloc::vec![false; text.len() + 1];
     reachable[text.len()] = true;
     for (i, _) in text.char_indices().rev() {

@@ -2,10 +2,10 @@
 
 use alloc::boxed::Box;
 
-use embassy_time::Timer;
-use umbra_app::{App, Effect};
+use embassy_time::{Instant, Timer};
+use umbra_app::Desk;
 use umbra_draw::{Font, SHINONOME, Theme, paint};
-use umbra_hal::Keyboard;
+use umbra_hal::{Keyboard, Storage};
 use umbra_ime::image::{HEADER_LEN, ImageDictionary, total_len};
 use umbra_ime::{Converter, LatticeConverter};
 
@@ -27,46 +27,33 @@ fn dictionary() -> &'static [u8] {
     }
 }
 
-pub async fn run(
-    mut display: Lcd,
-    mut keyboard: KeyboardI2c,
-    #[cfg(feature = "sd")] mut card: crate::card::Card,
-) -> ! {
+pub async fn run(mut display: Lcd, mut keyboard: KeyboardI2c, storage: impl Storage) -> ! {
     let dict = ImageDictionary::from_bytes(dictionary()).unwrap();
     let converter: Box<dyn Converter> =
         Box::new(LatticeConverter::new(dict).with_open_margin(OPEN_MARGIN));
-
-    #[cfg(feature = "sd")]
-    let text = card.read().unwrap_or_default();
-    #[cfg(not(feature = "sd"))]
-    let text = "";
-    let mut app = Box::new(App::new("memo.md", &text[..], converter));
+    let mut desk = Box::new(Desk::resume(storage, converter));
 
     let font = Font::from_bytes(SHINONOME).unwrap();
     let mut strip = alloc::vec![0; STRIP];
     loop {
         while let Ok(Some(event)) = keyboard.poll() {
-            match app.handle(event) {
-                None => {}
-                Some(Effect::Quit) => cortex_m::peripheral::SCB::sys_reset(),
-                #[cfg(feature = "sd")]
-                Some(Effect::Save) => match card.write(app.editor().text().as_bytes()) {
-                    Ok(()) => app.mark_saved(),
-                    Err(_) => app.notify("保存失敗"),
-                },
-                #[cfg(feature = "ble")]
-                Some(Effect::Sync) => crate::ble::OUTBOX.signal(app.editor().text()),
-                #[cfg(not(feature = "ble"))]
-                Some(_) => app.notify("まだ使えません"),
-            }
+            // 同期の操作はまだアプリにないので、空いているキーで代える
             #[cfg(feature = "ble")]
-            if let Some(sent) = crate::ble::RESULT.try_take() {
-                app.notify(if sent { "同期しました" } else { "同期失敗" });
+            if event.key == umbra_hal::Key::F(10) {
+                crate::ble::OUTBOX.signal(desk.app.editor().text());
             }
-            for rect in app.refresh() {
-                let _ =
-                    paint(app.screen(), rect, &font, &Theme::default(), &mut strip, &mut display);
+            if desk.handle(event) {
+                cortex_m::peripheral::SCB::sys_reset();
             }
+        }
+        #[cfg(feature = "ble")]
+        if let Some(sent) = crate::ble::RESULT.try_take() {
+            desk.app.notify(if sent { "同期しました" } else { "同期失敗" });
+        }
+        desk.tick(core::time::Duration::from_millis(Instant::now().as_millis()));
+        for rect in desk.app.refresh() {
+            let _ =
+                paint(desk.app.screen(), rect, &font, &Theme::default(), &mut strip, &mut display);
         }
         Timer::after_millis(10).await;
     }

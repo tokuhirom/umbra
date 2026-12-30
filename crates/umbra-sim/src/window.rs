@@ -2,7 +2,6 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::io;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -24,8 +23,8 @@ pub fn run(mut session: Session, scale: Scale) -> Result<(), String> {
     let keys = Keys::default();
     window.set_input_callback(Box::new(keys.clone()));
 
-    session.app.refresh();
-    let mut frame = Frame::new(session.app.screen());
+    session.app().refresh();
+    let mut frame = Frame::new(session.app().screen());
     window.set_title(&format!("Umbra - {}", session.describe(&[])));
 
     while window.is_open() {
@@ -33,26 +32,20 @@ pub fn run(mut session: Session, scale: Scale) -> Result<(), String> {
         while let Some(event) = keys.next() {
             let start = Instant::now();
             if session.handle(event) {
-                return Ok(());
+                return session.close();
             }
-            let dirty = session.app.refresh();
-            frame.paint(session.app.screen(), &dirty);
+            let dirty = session.app().refresh();
+            frame.paint(session.app().screen(), &dirty);
             let ms = start.elapsed().as_secs_f64() * 1000.0;
             window.set_title(&format!("Umbra - {}、{ms:.1} ms", session.describe(&dirty)));
         }
+        if session.tick() {
+            let dirty = session.app().refresh();
+            frame.paint(session.app().screen(), &dirty);
+        }
         window.update_with_buffer(frame.pixels(), WIDTH, HEIGHT).map_err(|e| e.to_string())?;
     }
-    // 閉じるボタンは止められないので、書きかけの文章を別のファイルに残す
-    match session.rescue() {
-        Ok(None) => {}
-        Ok(Some(path)) => eprintln!("未保存の文章を {} に残しました", path.display()),
-        Err(e) => return Err(rescue_failed(&e, &session)),
-    }
-    Ok(())
-}
-
-fn rescue_failed(e: &io::Error, session: &Session) -> String {
-    format!("未保存の文章を残せませんでした: {e}\n\n{}", session.app.editor().text())
+    session.close()
 }
 
 /// 届いた順のキー入力。文字と特殊キーの順番が入れ替わらないよう、1 本の列にする。
@@ -122,6 +115,7 @@ impl InputCallback for Keys {
             K::F1 => Key::F(1),
             K::F2 => Key::F(2),
             K::F3 => Key::F(3),
+            K::F4 => Key::F(4),
             _ => return,
         };
         let shift = queue.shift.any();

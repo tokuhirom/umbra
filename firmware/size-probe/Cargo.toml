@@ -11,7 +11,7 @@ publish = false
 
 [features]
 # どれも足し算で、後のものは前のものを含む
-app = ["dep:umbra-app", "dep:umbra-draw", "dep:umbra-hal", "dep:umbra-ime"]
+app = ["dep:umbra-app", "dep:umbra-draw", "dep:umbra-files", "dep:umbra-hal", "dep:umbra-ime"]
 sd = ["app", "dep:embedded-hal-bus", "dep:embedded-sdmmc"]
 ble = [
     "sd",
@@ -30,6 +30,7 @@ secure = ["ble", "trouble-host/security"]
 [dependencies]
 umbra-app = { path = "../../crates/umbra-app", optional = true }
 umbra-draw = { path = "../../crates/umbra-draw", optional = true }
+umbra-files = { path = "../../crates/umbra-files", optional = true }
 umbra-hal = { path = "../../crates/umbra-hal", optional = true }
 umbra-ime = { path = "../../crates/umbra-ime", optional = true }
 umbra-sync = { path = "../../crates/umbra-sync", optional = true }

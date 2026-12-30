@@ -1842,6 +1842,7 @@ name = "umbra-app"
 version = "0.1.0"
 dependencies = [
  "umbra-ed",
+ "umbra-files",
  "umbra-hal",
  "umbra-ime",
 ]
@@ -1857,6 +1858,14 @@ dependencies = [
 [[package]]
 name = "umbra-ed"
 version = "0.1.0"
+
+[[package]]
+name = "umbra-files"
+version = "0.1.0"
+dependencies = [
+ "umbra-ed",
+ "umbra-hal",
+]
 
 [[package]]
 name = "umbra-hal"
@@ -1888,6 +1897,7 @@ dependencies = [
  "trouble-host",
  "umbra-app",
  "umbra-draw",
+ "umbra-files",
  "umbra-hal",
  "umbra-ime",
  "umbra-sync",

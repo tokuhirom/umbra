@@ -6,5 +6,6 @@
 pub mod classes;
 pub mod eval;
 pub mod image;
+pub mod learn;
 pub mod select;
 pub mod source;

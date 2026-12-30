@@ -38,6 +38,7 @@ impl Keymap {
             Key::Esc => Action::Cancel,
             Key::Backspace => Action::Backspace,
             Key::F(1) => Action::ToggleMode,
+            Key::F(4) => Action::Kana,
             _ => return None,
         })
     }

@@ -388,6 +388,7 @@ name = "umbra-app"
 version = "0.1.0"
 dependencies = [
  "umbra-ed",
+ "umbra-files",
  "umbra-hal",
  "umbra-ime",
 ]
@@ -412,6 +413,14 @@ name = "umbra-ed"
 version = "0.1.0"
 
 [[package]]
+name = "umbra-files"
+version = "0.1.0"
+dependencies = [
+ "umbra-ed",
+ "umbra-hal",
+]
+
+[[package]]
 name = "umbra-hal"
 version = "0.1.0"
 
@@ -427,6 +436,7 @@ dependencies = [
  "umbra-app",
  "umbra-draw",
  "umbra-ed",
+ "umbra-files",
  "umbra-hal",
  "umbra-ime",
 ]
@@ -439,6 +449,7 @@ version = "0.1.0"
 name = "umbra-web"
 version = "0.1.0"
 dependencies = [
+ "umbra-files",
  "umbra-hal",
  "umbra-ime",
  "umbra-sim",

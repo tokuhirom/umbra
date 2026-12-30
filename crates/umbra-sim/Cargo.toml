@@ -12,6 +12,7 @@ workspace = true
 umbra-app.workspace = true
 umbra-draw.workspace = true
 umbra-ed.workspace = true
+umbra-files.workspace = true
 umbra-hal.workspace = true
 umbra-ime.workspace = true
 

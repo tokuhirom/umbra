@@ -4,6 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::convert::{Converter, Segment};
+use crate::personal::Personal;
 use crate::romaji;
 
 /// 一度に変換する読みの最大の文字数。変換の作業メモリを抑える (ADR 0012)。
@@ -35,6 +36,8 @@ pub enum Action {
     /// 変換開始、変換中なら次の候補。
     Convert,
     PrevCandidate,
+    /// カタカナにする。変換中は注目文節だけを変え、続けるとひらがなにも切り替わる。
+    Kana,
     FocusPrev,
     FocusNext,
     ShrinkSegment,
@@ -60,6 +63,8 @@ impl Response {
 
 pub struct Ime<C> {
     converter: C,
+    personal: Personal,
+    learning: bool,
     mode: Mode,
     state: State,
     /// 変換中は、前から順に `segments` に対応し、残りは今回の変換に入らなかった読み。
@@ -74,6 +79,8 @@ impl<C: Converter> Ime<C> {
     pub fn new(converter: C) -> Self {
         Self {
             converter,
+            personal: Personal::default(),
+            learning: true,
             mode: Mode::Hiragana,
             state: State::Idle,
             reading: String::new(),
@@ -90,6 +97,20 @@ impl<C: Converter> Ime<C> {
             self.segments = self.convert_front();
             self.focus = 0;
         }
+    }
+
+    /// 学習とユーザー辞書。保存と読み込みは外側で行う。
+    pub fn personal(&self) -> &Personal {
+        &self.personal
+    }
+
+    pub fn personal_mut(&mut self) -> &mut Personal {
+        &mut self.personal
+    }
+
+    /// 確定した文節から学ぶか。単語登録の表記のように、変則的な読みで打つ間は切る。
+    pub fn set_learning(&mut self, learning: bool) {
+        self.learning = learning;
     }
 
     pub fn state(&self) -> State {
@@ -160,6 +181,14 @@ impl<C: Converter> Ime<C> {
                 self.focus = 0;
                 self.state = State::Converting;
             }
+            Action::Kana => {
+                romaji::flush(&mut self.pending, &mut self.reading);
+                let mut segment = self.converter.convert_as_one(self.front(), &self.personal);
+                segment.select_katakana();
+                self.segments = alloc::vec![segment];
+                self.focus = 0;
+                self.state = State::Converting;
+            }
             Action::Commit => {
                 return Response { consumed: true, commit: self.take_commit() };
             }
@@ -194,6 +223,7 @@ impl<C: Converter> Ime<C> {
             }
             Action::Convert => segment.selected = (segment.selected + 1) % count,
             Action::PrevCandidate => segment.selected = (segment.selected + count - 1) % count,
+            Action::Kana => segment.select_next_kana(),
             Action::FocusPrev => self.focus = self.focus.saturating_sub(1),
             Action::FocusNext => self.focus = (self.focus + 1).min(self.segments.len() - 1),
             Action::ShrinkSegment => self.resize(false),
@@ -216,14 +246,18 @@ impl<C: Converter> Ime<C> {
         self.state = State::Preedit;
     }
 
-    /// 読みの先頭から [`MAX_CONVERT_CHARS`] 文字までを変換する。
+    /// 読みの先頭から [`MAX_CONVERT_CHARS`] 文字まで。
+    fn front(&self) -> &str {
+        let cut = self.reading.char_indices().nth(MAX_CONVERT_CHARS);
+        &self.reading[..cut.map_or(self.reading.len(), |(i, _)| i)]
+    }
+
+    /// [`Ime::front`] を変換する。
     fn convert_front(&self) -> Vec<Segment> {
-        let Some((cut, _)) = self.reading.char_indices().nth(MAX_CONVERT_CHARS) else {
-            return self.converter.convert(&self.reading);
-        };
-        let mut segments = self.converter.convert(&self.reading[..cut]);
+        let front = self.front();
+        let mut segments = self.converter.convert(front, &self.personal);
         // 最後の文節は途中で切れているかもしれないので、残りの読みに回す
-        if segments.len() > 1 {
+        if front.len() < self.reading.len() && segments.len() > 1 {
             segments.pop();
         }
         segments
@@ -240,8 +274,10 @@ impl<C: Converter> Ime<C> {
         }
         let split = rest.char_indices().nth(len).map_or(rest.len(), |(i, _)| i);
         self.segments.truncate(self.focus);
-        self.segments.push(self.converter.convert_as_one(&rest[..split]));
-        self.segments.extend(self.converter.convert(&rest[split..]));
+        let mut segment = self.converter.convert_as_one(&rest[..split], &self.personal);
+        segment.resized = true;
+        self.segments.push(segment);
+        self.segments.extend(self.converter.convert(&rest[split..], &self.personal));
     }
 
     /// 確定する文字列を取り出す。変換に入らなかった読みがあれば、入力中の読みとして残す。
@@ -256,7 +292,12 @@ impl<C: Converter> Ime<C> {
                 romaji::flush(&mut self.pending, &mut self.reading);
                 core::mem::take(&mut self.reading)
             }
-            State::Converting => self.segments.iter().map(Segment::surface).collect(),
+            State::Converting => {
+                if self.learning {
+                    self.personal.learn(&self.converter, &self.segments);
+                }
+                self.segments.iter().map(Segment::surface).collect()
+            }
         };
         self.reset();
         if !rest.is_empty() {

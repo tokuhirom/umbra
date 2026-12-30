@@ -7,4 +7,4 @@ mod script;
 pub use frame::Frame;
 pub use options::{Converters, Method, Options};
 pub use script::parse_script;
-pub use umbra_app::{App, Effect, Keymap};
+pub use umbra_app::{AUTOSAVE_AFTER, App, Desk, Effect, Keymap};

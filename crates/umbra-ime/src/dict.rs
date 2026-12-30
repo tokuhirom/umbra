@@ -23,6 +23,9 @@ pub trait Dictionary {
     /// 語の表記を `out` に足す。`reading` は [`Dictionary::common_prefixes`] で一致した読み。
     fn push_surface(&self, id: u32, reading: &str, out: &mut String);
 
+    /// `input` の先頭に一致する、利用者が選んだことのある語の (読みのバイト長, 表記)。
+    fn learned_prefixes(&self, _input: &str, _found: &mut dyn FnMut(usize, &str)) {}
+
     /// 直前の語の `right_id` と次の語の `left_id` の連接コスト。
     fn connection_cost(&self, right_id: u16, left_id: u16) -> i16;
 

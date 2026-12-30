@@ -6,7 +6,7 @@ PicoCalc を、静かに文章を書くための専用端末にするファー�
 ## 試す
 
 ```console
-$ cargo run --release -p umbra-sim -- memo.md
+$ cargo run --release -p umbra-sim -- ~/notes
 $ cargo run -p umbra-sim -- --terminal memo.md
 $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><enter>'
 ```
@@ -17,7 +17,10 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 
 ブラウザで動く [Web 版](https://tokuhirom.github.io/umbra/)もあります (`main` から公開)。
 
-保存は `Esc` に続けて `s` です。保存せずにウィンドウを閉じると、文章を `memo.md.unsaved1` のような別名で残します。
+フォルダを指定すると、その中の `.md` と `.txt` を切り替えて書け、次に開いたときは続きから始まります。
+
+文章は書き換えて 5 秒後に自動で保存し、ファイルを切り替えるときや終わるときにも保存します。すぐ保存するには `Esc` に
+続けて `s` を押します。ほかのソフトが同じファイルを書き換えていたら、上書きせず `memo 2.md` のような別名で保存します。
 
 何も指定しないと、辞書は 40 語ほどのモックです (実際の辞書は「変換辞書を作って質を測る」)。入っている語は
 [`mock.rs`](crates/umbra-ime/src/mock.rs) を見てください。
@@ -30,9 +33,22 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 | `Tab` | タブ | - | `←` `→` を文節移動と文節伸縮で切り替え |
 | `Enter` | 改行 | かなで確定 | 確定 |
 | `Esc` | コマンドバー | 取り消し | 読みに戻す |
+| `F4` | - | カタカナに変換 | カタカナ / ひらがな |
 | `F1` (`Ctrl+Space`) | あ / A の切り替え | 確定して切り替え | 確定して切り替え |
 
-`Tab` と `F1` の割り当ては仮のものです。シミュレータでは、`F2` で変換方式、`F3` で辞書も切り替えられます
+ファイルの一覧は `Esc` に続けて `o` です。`↑` `↓` で選び、`Enter` で開きます。`←` で上のフォルダに戻ります。
+新しいファイルは `Esc` に続けて `n` で、名前を打って `Enter` を押すと、開いているファイルと同じフォルダに作ります。
+名前が空なら「無題」になります。
+
+本文の検索は `Esc` に続けて `f` です。探す語も本文と同じように変換して打ち、`Enter` で探します。見つかったら `↓` `↑` で
+次と前へ移り、`Enter` でその場所の編集に、`Esc` で探す前の場所に戻ります。何も打たずに `Enter` を押すと、前と同じ語を探します。
+
+直した変換は覚えて、次から出やすくします。ユーザー辞書への登録は `Esc` に続けて `w` です。語、読みの順に打ちます。
+語を空のまま `Enter` を押すと登録した語の一覧が開き、本文と同じように直せます。どちらも保管フォルダの `.umbra/` に
+タブ区切りのテキストで置きます (`learned.tsv` と `words.tsv`)。シミュレータでファイルを 1 つだけ開いたときは、
+学習を保存しません。
+
+`Tab`、`F1`、`F4` の割り当ては仮のものです。シミュレータでは、`F2` で変換方式、`F3` で辞書も切り替えられます
 (「変換辞書を作って質を測る」)。
 
 ## クレート
@@ -41,6 +57,7 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 | --- | --- | --- | --- |
 | `umbra-ime` | ローマ字入力、連文節変換、状態機械 | ○ | 使う |
 | `umbra-ed` | テキストバッファ、折り返しと禁則、差分矩形 | ○ | 使う |
+| `umbra-files` | 原稿ファイルの一覧、切り替え、保存 | ○ | 使う |
 | `umbra-app` | IME とエディタをつないだアプリ本体 | ○ | 使う |
 | `umbra-draw` | 文字の格子をフォントで画素にする | ○ | 使わない |
 | `umbra-sync` | BLE で送る断片と outbox の形式 | ○ | 使わない |
@@ -63,7 +80,7 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 $ cargo test
 $ cargo clippy --all-targets
 $ rustup target add thumbv7em-none-eabi
-$ cargo check --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-app
+$ cargo check --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-files -p umbra-app
 ```
 
 最後のコマンドは `std` のないターゲットでビルドできることの確認です。
@@ -92,6 +109,13 @@ $ cargo run --release -p umbra-dictgen -- eval target/dict/2000000-512.umd latti
 
 評価文は CC BY-SA のため同梱していません。測定の条件と結果は
 [報告書](docs/reports/2026-12-30-dictionary-size.md)、判断は [ADR 0011](docs/adr/0011-mozc-dictionary-in-2mb.md) にあります。
+
+学習しながら書いたときの質は `learn` で測ります ([ADR 0017](docs/adr/0017-bounded-learning.md))。結果が変わった件を
+標準出力に、集計を標準エラー出力に書きます。
+
+```console
+$ cargo run --release -p umbra-dictgen -- learn target/dict/2000000-512.umd lattice target/dict/gsd.tsv > changed.tsv
+```
 
 できた辞書はシミュレータで使えます。`--method` で変換方式を、`--sd` で語の本体を SD カードに置いた場合の
 待ち時間 (512 バイトごとのミリ秒) を指定します。SD を読んだ回数はウィンドウの題名に出ます。
