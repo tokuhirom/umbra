@@ -16,6 +16,8 @@ ADR はその時点での判断の記録です。後から覆してかまいま�
 | [0010](0010-mit-license.md) | ライセンスは MIT にする | 有効 |
 | [0011](0011-mozc-dictionary-in-2mb.md) | 辞書と重みは Mozc の公開データを縮めて使い、2MB を基本にする | 有効 |
 | [0012](0012-swappable-dictionary-placement.md) | 変換方式と辞書の置き場所を差し替えられるようにして、実機で決める | 有効 |
+| [0013](0013-minifb-window.md) | ウィンドウの表示に minifb を X11 だけで使う | 有効 |
+| [0014](0014-bitmap-font-and-painter.md) | 画面は東雲ゴシックの 16 ドットで、`umbra-draw` が描く | 有効 |
 
 ## 書き方
 

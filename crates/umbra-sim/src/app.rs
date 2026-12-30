@@ -46,6 +46,12 @@ impl<C: Converter> App<C> {
         &self.ime
     }
 
+    /// 変換方式や辞書を取り替える。変換中なら同じ読みを変換し直す。
+    pub fn set_converter(&mut self, converter: C) {
+        self.ime.set_converter(converter);
+        self.keymap = Keymap::default();
+    }
+
     /// 最後に [`App::refresh`] した画面。
     pub fn screen(&self) -> &Screen {
         &self.shown

@@ -174,3 +174,11 @@ fn long_reading_is_never_lost() {
     assert_eq!(ime.handle(Action::ToggleMode).commit, Some(expected));
     assert_eq!(ime.state(), State::Idle);
 }
+
+#[test]
+fn switching_the_converter_keeps_the_limit() {
+    let mut ime = converted_long();
+    let rest = ime.rest().to_string();
+    ime.set_converter(LatticeConverter::new(MockDictionary));
+    assert_eq!(ime.rest(), rest);
+}

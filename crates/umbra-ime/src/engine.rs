@@ -83,6 +83,15 @@ impl<C: Converter> Ime<C> {
         }
     }
 
+    /// 変換方式や辞書を取り替える。変換中なら同じ読みを変換し直す。
+    pub fn set_converter(&mut self, converter: C) {
+        self.converter = converter;
+        if self.state == State::Converting {
+            self.segments = self.convert_front();
+            self.focus = 0;
+        }
+    }
+
     pub fn state(&self) -> State {
         self.state
     }

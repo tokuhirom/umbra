@@ -1,6 +1,6 @@
 use umbra_ed::{Rect, SCREEN_HEIGHT, SCREEN_WIDTH};
 use umbra_ime::mock::MockDictionary;
-use umbra_ime::{LatticeConverter, State};
+use umbra_ime::{Converter, LatticeConverter, LongestMatchConverter, State};
 use umbra_sim::{App, Effect, parse_script};
 
 type TestApp = App<LatticeConverter<MockDictionary>>;
@@ -147,6 +147,27 @@ fn focused_items_stay_visible_when_the_dock_overflows() {
         let row = app.screen().dock.row(0);
         assert!(row.iter().any(|c| c.style == umbra_ed::Style::Reverse && c.ch == '語'));
     }
+}
+
+/// 変換中に方式を切り替えると、同じ読みを変換し直して比べられる。
+#[test]
+fn switching_the_converter_reconverts_the_same_reading() {
+    let mut app: App<Box<dyn Converter>> =
+        App::new("test.md", "", Box::new(LatticeConverter::new(MockDictionary)));
+    for event in parse_script("watashinonamae<space><right><space>").unwrap() {
+        app.handle(event);
+    }
+    app.set_converter(Box::new(LongestMatchConverter::new(MockDictionary, 4)));
+    assert_eq!((app.ime().state(), app.ime().focus()), (State::Converting, 0));
+    let surfaces: String = app.ime().segments().iter().map(|s| s.surface()).collect();
+    assert_eq!(surfaces, "私の名前");
+
+    // 読みの入力中は、読みに触らない
+    for event in parse_script("<esc>").unwrap() {
+        app.handle(event);
+    }
+    app.set_converter(Box::new(LatticeConverter::new(MockDictionary)));
+    assert_eq!(app.ime().preedit(), "わたしのなまえ");
 }
 
 #[test]
