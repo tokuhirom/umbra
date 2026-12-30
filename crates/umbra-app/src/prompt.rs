@@ -1,3 +1,5 @@
+use alloc::string::String;
+
 /// 1 行の入力欄。日本語も本文と同じ IME で入力する。
 pub struct Prompt {
     pub kind: PromptKind,
