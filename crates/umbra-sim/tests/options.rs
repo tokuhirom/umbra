@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use umbra_ime::Converter;
-use umbra_sim::{Method, Options};
+use umbra_sim::{Converters, Method, Options};
 
 #[test]
 fn parses_methods() {
@@ -17,23 +17,29 @@ fn parses_methods() {
     }
 }
 
+fn convert(converters: &Converters, reading: &str) -> String {
+    converters.build().convert(reading).iter().map(|s| s.surface()).collect()
+}
+
 #[test]
-fn every_method_runs_with_the_mock_dictionary() {
-    for method in [Method::Lattice(0), Method::Lattice(1), Method::Longest(4)] {
-        let (converter, reads) = Options { method, ..Options::default() }.converter().unwrap();
-        let segments = converter.convert("わたしのなまえ");
-        assert_eq!(segments.iter().map(|s| s.surface()).collect::<String>(), "私の名前");
-        assert_eq!(reads.get(), 0);
+fn switches_between_methods() {
+    let methods = vec![Method::Lattice(0), Method::Lattice(1), Method::Longest(4)];
+    let mut converters = Options { methods, ..Options::default() }.load().unwrap();
+    for label in ["lattice", "open1", "longest4", "lattice"] {
+        assert_eq!(converters.label(), format!("{label} / モック"));
+        assert_eq!(convert(&converters, "わたしのなまえ"), "私の名前");
+        converters.next_method();
     }
+    assert_eq!(converters.take_reads(), 0);
 }
 
 #[test]
 fn rejects_unusable_dictionaries() {
-    let error = |options: Options| options.converter().err().unwrap();
+    let error = |options: Options| options.load().err().unwrap();
     let sd_delay = Some(Duration::ZERO);
     assert!(error(Options { sd_delay, ..Options::default() }).contains("--dict"));
     // 辞書ではないファイル
-    let dict = Some(env!("CARGO_MANIFEST_PATH").into());
-    assert!(error(Options { dict: dict.clone(), ..Options::default() }).contains("形式"));
-    assert!(error(Options { dict, sd_delay, ..Options::default() }).contains("形式"));
+    let dicts = vec![env!("CARGO_MANIFEST_PATH").into()];
+    assert!(error(Options { dicts: dicts.clone(), ..Options::default() }).contains("形式"));
+    assert!(error(Options { dicts, sd_delay, ..Options::default() }).contains("形式"));
 }

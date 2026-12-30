@@ -39,6 +39,8 @@ fn parse_key(name: &str) -> Result<KeyEvent, String> {
         "home" => Key::Home,
         "end" => Key::End,
         "f1" => Key::F(1),
+        "f2" => Key::F(2),
+        "f3" => Key::F(3),
         _ => return Err(format!("知らないキーです: <{name}>")),
     };
     Ok(KeyEvent { key, shift })
