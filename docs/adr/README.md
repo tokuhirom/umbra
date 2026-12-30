@@ -23,6 +23,7 @@ ADR はその時点での判断の記録です。後から覆してかまいま�
 | [0016](0016-web-simulator.md) | Web 版は WebAssembly を直接呼び、GitHub Pages に置く | 有効 |
 | [0017](0017-bounded-learning.md) | 学習は語のコストを決まった幅だけ下げ、直した語だけを覚える | 有効 |
 | [0018](0018-autosave-and-file-switching.md) | 原稿は自動で保存し、切り替えや終了では必ず保存してから離れる | 有効 |
+| [0019](0019-flash-budget.md) | Flash と RAM の使用量を PR ごとに測り、辞書の枠は機能がそろってから決める | 有効 |
 | [0021](0021-status-line-meters.md) | 最上部に同期、電池、時計を出し、時刻は同期のときに合わせる | 有効 |
 
 ## 書き方

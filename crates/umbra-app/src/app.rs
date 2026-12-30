@@ -1,3 +1,7 @@
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use umbra_ed::{COLS, DOCK_ROWS, Editor, Found, Grid, Rect, Screen, Style, char_cells};
 use umbra_files::{Document, MAX_LEN, Picked, Picker, file_name, parent};
 use umbra_hal::{Key, KeyEvent};
@@ -227,7 +231,7 @@ impl<C: Converter> App<C> {
             Key::Esc => self.prompt = None,
             Key::Enter => match &prompt.kind {
                 PromptKind::Find => {
-                    let query = std::mem::take(&mut prompt.text);
+                    let query = core::mem::take(&mut prompt.text);
                     self.start_search(query);
                 }
                 // 作れなければ打ち直せるように、開いたままにする
@@ -239,7 +243,7 @@ impl<C: Converter> App<C> {
                     return Some(Effect::OpenWords);
                 }
                 PromptKind::Word => {
-                    let surface = std::mem::take(&mut prompt.text);
+                    let surface = core::mem::take(&mut prompt.text);
                     prompt.kind = PromptKind::WordReading { surface };
                 }
                 PromptKind::WordReading { .. } if !is_reading(&prompt.text) => {
@@ -311,7 +315,7 @@ impl<C: Converter> App<C> {
     }
 
     fn handle_command(&mut self, key: Key) -> Option<Effect> {
-        let unsaved_warning = std::mem::take(&mut self.unsaved_warning);
+        let unsaved_warning = core::mem::take(&mut self.unsaved_warning);
         self.command_bar = false;
         match key {
             Key::Char('s') => return Some(Effect::Save),
