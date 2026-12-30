@@ -23,7 +23,7 @@ async def one_round(device, last):
     device.on('advertisement', seen)
     await device.start_scanning(active=True)
     try:
-        address = await asyncio.wait_for(found, 30)
+        address = await asyncio.wait_for(found, 10)
     finally:
         await device.stop_scanning()
     device.remove_listener('advertisement', seen)

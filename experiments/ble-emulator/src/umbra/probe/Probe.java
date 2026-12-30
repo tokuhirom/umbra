@@ -27,8 +27,17 @@ public class Probe extends Instrumentation {
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {
-            BluetoothManager manager = getContext().getSystemService(BluetoothManager.class);
-            server = manager.openGattServer(getContext(), callback);
+            BluetoothManager manager = getTargetContext().getSystemService(BluetoothManager.class);
+            // 権限を付けた直後は、まだ効いていないことがある
+            for (int i = 0; server == null; i++) {
+                try {
+                    server = manager.openGattServer(getTargetContext(), callback);
+                } catch (SecurityException e) {
+                    if (i == 20) throw e;
+                    Log.w(TAG, "not permitted yet " + i);
+                    Thread.sleep(1000);
+                }
+            }
             BluetoothGattService service =
                 new BluetoothGattService(SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY);
             service.addCharacteristic(new BluetoothGattCharacteristic(UPLOAD,
