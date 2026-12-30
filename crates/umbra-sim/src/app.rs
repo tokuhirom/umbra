@@ -1,0 +1,209 @@
+use umbra_ed::{COLS, DOCK_ROWS, Editor, Grid, Rect, Screen, Style, char_cells};
+use umbra_hal::{Key, KeyEvent};
+use umbra_ime::{Converter, Ime, Mode, State};
+
+use crate::Keymap;
+
+/// アプリの外側で実行する処理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    Save,
+    Sync,
+    Quit,
+}
+
+pub struct App<C> {
+    file_name: String,
+    editor: Editor,
+    ime: Ime<C>,
+    keymap: Keymap,
+    command_bar: bool,
+    /// ドックに出す一時的なメッセージ。次のキーで消える。
+    notice: Option<String>,
+    quit_warned: bool,
+    shown: Screen,
+}
+
+impl<C: Converter> App<C> {
+    pub fn new(file_name: &str, text: &str, converter: C) -> Self {
+        Self {
+            file_name: file_name.into(),
+            editor: Editor::new(text),
+            ime: Ime::new(converter),
+            keymap: Keymap::default(),
+            command_bar: false,
+            notice: None,
+            quit_warned: false,
+            shown: Screen::default(),
+        }
+    }
+
+    pub fn editor(&self) -> &Editor {
+        &self.editor
+    }
+
+    pub fn ime(&self) -> &Ime<C> {
+        &self.ime
+    }
+
+    /// 最後に [`App::refresh`] した画面。
+    pub fn screen(&self) -> &Screen {
+        &self.shown
+    }
+
+    pub fn notify(&mut self, message: &str) {
+        self.notice = Some(message.into());
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.editor.mark_saved();
+        self.notify("保存しました");
+    }
+
+    pub fn handle(&mut self, event: KeyEvent) -> Option<Effect> {
+        self.notice = None;
+        if self.command_bar {
+            return self.handle_command(event.key);
+        }
+        let before = self.ime.state();
+        let action = self.keymap.action(event, before);
+        let response = action.map(|a| self.ime.handle(a));
+        if self.ime.state() != State::Converting {
+            self.keymap = Keymap::default();
+        }
+        if let Some(text) = response.as_ref().and_then(|r| r.commit.as_deref()) {
+            self.editor.insert(text);
+        }
+        if before == State::Idle && !response.is_some_and(|r| r.consumed) {
+            self.edit(event.key);
+        }
+        None
+    }
+
+    /// IME が使わなかったキーを本文に適用する。
+    fn edit(&mut self, key: Key) {
+        let ed = &mut self.editor;
+        match key {
+            Key::Char(c) => ed.insert(c.encode_utf8(&mut [0; 4])),
+            Key::Enter => ed.insert("\n"),
+            Key::Tab => ed.insert("\t"),
+            Key::Esc => self.command_bar = true,
+            Key::Backspace => ed.backspace(),
+            Key::Delete => ed.delete(),
+            Key::Up => ed.up(),
+            Key::Down => ed.down(),
+            Key::Left => ed.left(),
+            Key::Right => ed.right(),
+            Key::Home => ed.home(),
+            Key::End => ed.end(),
+            Key::F(_) => {}
+        }
+    }
+
+    fn handle_command(&mut self, key: Key) -> Option<Effect> {
+        let quit_warned = std::mem::take(&mut self.quit_warned);
+        self.command_bar = false;
+        match key {
+            Key::Char('s') => return Some(Effect::Save),
+            Key::Char('y') => return Some(Effect::Sync),
+            Key::Char('q') if self.editor.is_modified() && !quit_warned => {
+                self.command_bar = true;
+                self.quit_warned = true;
+            }
+            Key::Char('q') => return Some(Effect::Quit),
+            // 続けて戻せるようにコマンドバーを開いたままにする
+            Key::Char('u') => {
+                self.editor.undo();
+                self.command_bar = true;
+            }
+            Key::Char('r') => {
+                self.editor.redo();
+                self.command_bar = true;
+            }
+            Key::Esc => {}
+            _ => self.command_bar = true,
+        }
+        None
+    }
+
+    /// 画面を組み立て直し、前回から変わった矩形を返す。
+    pub fn refresh(&mut self) -> Vec<Rect> {
+        let mut screen = Screen::default();
+        self.draw_status(&mut screen.status);
+        self.editor.render(&mut screen.editor);
+        self.draw_dock(&mut screen.dock);
+        let dirty = screen.diff(&self.shown);
+        self.shown = screen;
+        dirty
+    }
+
+    fn draw_status(&self, grid: &mut Grid<1>) {
+        let mark = if self.editor.is_modified() { "*" } else { "" };
+        let col = grid.put_str(0, 0, &self.file_name, Style::Normal);
+        grid.put_str(0, col, mark, Style::Normal);
+        let mode = match self.ime.mode() {
+            _ if self.keymap.is_resizing() => "伸縮",
+            Mode::Hiragana => "あ",
+            Mode::Direct => "A",
+        };
+        // BLE と電池は実機がないので値なしの表示
+        let right = format!(" {mode} BT:- --%");
+        grid.put_str(0, COLS - width(&right), &right, Style::Normal);
+    }
+
+    fn draw_dock(&self, grid: &mut Grid<DOCK_ROWS>) {
+        if self.quit_warned {
+            grid.put_str(0, 0, "未保存の変更があります", Style::Normal);
+            grid.put_str(1, 0, "q:破棄して終了 s:保存 Esc:戻る", Style::Normal);
+        } else if self.command_bar {
+            grid.put_str(0, 0, "s:保存 u:元に戻す r:やり直す", Style::Normal);
+            grid.put_str(1, 0, "y:同期 q:終了 Esc:戻る", Style::Normal);
+        } else if let Some(notice) = &self.notice {
+            grid.put_str(0, 0, notice, Style::Normal);
+        } else if self.ime.state() == State::Converting {
+            let (segments, focus) = (self.ime.segments(), self.ime.focus());
+            let surfaces: Vec<&str> = segments.iter().map(|s| s.surface()).collect();
+            draw_strip(grid, 0, &surfaces, focus);
+            let focused = &segments[focus];
+            let candidates: Vec<&str> = focused.candidates.iter().map(String::as_str).collect();
+            draw_strip(grid, 1, &candidates, focused.selected);
+        } else {
+            // 長い読みは末尾が見えるように先頭を切る
+            let preedit = self.ime.preedit();
+            let mut text = preedit.as_str();
+            while width(text) > COLS {
+                let mut chars = text.chars();
+                chars.next();
+                text = chars.as_str();
+            }
+            grid.put_str(0, 0, text, Style::Normal);
+        }
+    }
+}
+
+/// 項目を横に並べ、`selected` を反転する。`selected` が入るまで左側を省く。
+fn draw_strip<const ROWS: usize>(
+    grid: &mut Grid<ROWS>,
+    row: usize,
+    items: &[&str],
+    selected: usize,
+) {
+    let mut first = selected;
+    let mut used = width(items[selected]);
+    while first > 0 && used + 1 + width(items[first - 1]) <= COLS {
+        first -= 1;
+        used += 1 + width(items[first]);
+    }
+    let mut col = 0;
+    for (i, item) in items.iter().enumerate().skip(first) {
+        let style = if i == selected { Style::Reverse } else { Style::Normal };
+        col = grid.put_str(row, col, item, style) + 1;
+        if col >= COLS {
+            break;
+        }
+    }
+}
+
+fn width(text: &str) -> usize {
+    text.chars().fold(0, |col, c| col + char_cells(c, col))
+}

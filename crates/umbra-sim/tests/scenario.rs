@@ -1,0 +1,150 @@
+use umbra_ed::{Rect, SCREEN_HEIGHT, SCREEN_WIDTH};
+use umbra_ime::mock::MockDictionary;
+use umbra_ime::{LatticeConverter, State};
+use umbra_sim::{App, Effect, parse_script};
+
+type TestApp = App<LatticeConverter<MockDictionary>>;
+
+const EDITOR_TOP: u16 = 20;
+const DOCK_TOP: u16 = 276;
+
+fn app(text: &str) -> TestApp {
+    let mut app = App::new("test.md", text, LatticeConverter::new(MockDictionary));
+    app.refresh();
+    app
+}
+
+/// キー列を流し、最後のキーで描き直した矩形を返す。
+fn press(app: &mut TestApp, script: &str) -> Vec<Rect> {
+    let mut dirty = Vec::new();
+    for event in parse_script(script).unwrap() {
+        assert_eq!(app.handle(event), None);
+        dirty = app.refresh();
+        for r in &dirty {
+            assert!(r.x + r.width <= SCREEN_WIDTH && r.y + r.height <= SCREEN_HEIGHT);
+        }
+    }
+    dirty
+}
+
+fn dock(app: &TestApp, row: usize) -> String {
+    let cells = app.screen().dock.row(row).iter().map(|c| c.ch).filter(|&c| c != '\0');
+    cells.collect::<String>().trim_end().into()
+}
+
+fn status(app: &TestApp) -> String {
+    app.screen().status.row(0).iter().map(|c| c.ch).filter(|&c| c != '\0').collect()
+}
+
+#[test]
+fn types_converts_and_commits_a_sentence() {
+    let mut app = app("");
+
+    // 入力と変換の間はドックだけが描き直される
+    for script in ["watashinonamaehanakanodesu", "<space>", "<right>", "<space>", "<left>"] {
+        let dirty = press(&mut app, script);
+        assert!(!dirty.is_empty() && dirty.iter().all(|r| r.y >= DOCK_TOP), "{script}: {dirty:?}");
+        assert_eq!(app.editor().text(), "");
+    }
+    assert_eq!(app.ime().state(), State::Converting);
+    assert_eq!(dock(&app, 0), "私の なまえは 中野です");
+    assert_eq!(dock(&app, 1), "私の わたしの ワタシノ");
+
+    // 確定で本文 1 行ぶんとドック、ステータスの未保存マークが変わる
+    let dirty = press(&mut app, "<enter>");
+    assert_eq!(app.ime().state(), State::Idle);
+    assert_eq!(app.editor().text(), "私のなまえは中野です");
+    let body: Vec<_> =
+        dirty.iter().filter(|r| r.y >= EDITOR_TOP && r.y < DOCK_TOP).copied().collect();
+    // 全角 10 文字と、その右のカーソル
+    assert_eq!(body, [Rect { x: 0, y: EDITOR_TOP, width: 168, height: 16 }]);
+    assert!(status(&app).starts_with("test.md*"));
+    assert_eq!((dock(&app, 0), dock(&app, 1)), (String::new(), String::new()));
+}
+
+#[test]
+fn resizes_segments_with_or_without_chords() {
+    for extend in ["<s-right>", "<tab><right>"] {
+        let mut app = app("");
+        press(&mut app, "kokodehakimonowonugu<space>");
+        assert_eq!(dock(&app, 0), "ここで 履物を 脱ぐ");
+        press(&mut app, extend);
+        assert_eq!(dock(&app, 0), "ここでは 着物を 脱ぐ");
+        press(&mut app, "<enter>");
+        assert_eq!(app.editor().text(), "ここでは着物を脱ぐ");
+    }
+}
+
+#[test]
+fn resize_mode_is_visible_and_ends_with_the_conversion() {
+    let mut app = app("");
+    press(&mut app, "amehenkan<space><tab>");
+    assert!(status(&app).contains("伸縮"));
+    press(&mut app, "<tab><right>");
+    assert_eq!(app.ime().focus(), 1);
+    press(&mut app, "<tab><enter>amehenkan<space><right>");
+    assert!(!status(&app).contains("伸縮"));
+    assert_eq!(app.ime().focus(), 1);
+}
+
+#[test]
+fn keys_unused_while_composing_do_not_touch_the_text() {
+    let mut app = app("本文");
+    press(&mut app, "ame<tab><home><del><left><up>");
+    press(&mut app, "<space><del><end>");
+    assert_eq!((app.editor().text().as_str(), app.editor().cursor()), ("本文", 0));
+}
+
+#[test]
+fn mixes_markdown_ascii_and_japanese() {
+    let mut app = app("");
+    press(&mut app, "# nihongo<space><enter><enter>- <f1>Rust de<f1>kaku<space>.<enter>");
+    assert_eq!(app.editor().text(), "# 日本語\n- Rust de書く。");
+}
+
+#[test]
+fn escape_cancels_step_by_step_then_opens_the_command_bar() {
+    let mut app = app("");
+    press(&mut app, "ame<space><esc>");
+    assert_eq!((app.ime().state(), dock(&app, 0).as_str()), (State::Preedit, "あめ"));
+    press(&mut app, "<esc>");
+    assert_eq!(app.ime().state(), State::Idle);
+    press(&mut app, "<esc>");
+    assert!(dock(&app, 0).starts_with("s:保存"));
+    press(&mut app, "<esc>");
+    assert_eq!(dock(&app, 0), "");
+}
+
+#[test]
+fn command_bar_runs_undo_redo_save_and_quit() {
+    let last = |app: &mut TestApp, script: &str| {
+        parse_script(script).unwrap().into_iter().map(|e| app.handle(e)).last().unwrap()
+    };
+    let mut app = app("");
+    press(&mut app, "ame<space><enter>kaku<space><enter>");
+    press(&mut app, "<esc>uu");
+    assert_eq!(app.editor().text(), "");
+    press(&mut app, "r<esc>");
+    assert_eq!(app.editor().text(), "雨");
+
+    // 未保存なら終了前に 1 回確認する
+    assert_eq!(last(&mut app, "<esc>q"), None);
+    assert_eq!(last(&mut app, "q"), Some(Effect::Quit));
+    assert_eq!(last(&mut app, "<esc>s"), Some(Effect::Save));
+    app.mark_saved();
+    assert_eq!(last(&mut app, "<esc>q"), Some(Effect::Quit));
+}
+
+#[test]
+fn focused_items_stay_visible_when_the_dock_overflows() {
+    let mut app = app("");
+    press(&mut app, &"nihongowo".repeat(8));
+    assert!(dock(&app, 0).ends_with("にほんごを"));
+    press(&mut app, "<space>");
+    assert!(dock(&app, 0).starts_with("日本語を"));
+    for _ in 0..7 {
+        press(&mut app, "<right>");
+        let row = app.screen().dock.row(0);
+        assert!(row.iter().any(|c| c.style == umbra_ed::Style::Reverse && c.ch == '語'));
+    }
+}

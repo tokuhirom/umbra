@@ -1,0 +1,164 @@
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// UTF-8 のギャップバッファ。位置はすべてギャップを除いたバイト位置で表す。
+///
+/// 位置が文字境界にない場合は panic する。
+#[derive(Debug, Clone, Default)]
+pub struct GapBuffer {
+    data: Vec<u8>,
+    gap_start: usize,
+    gap_end: usize,
+}
+
+impl GapBuffer {
+    const MIN_GAP: usize = 256;
+
+    pub fn new(text: &str) -> Self {
+        Self { data: text.as_bytes().to_vec(), gap_start: text.len(), gap_end: text.len() }
+    }
+
+    pub fn len(&self) -> usize {
+        self.data.len() - (self.gap_end - self.gap_start)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn insert(&mut self, at: usize, text: &str) {
+        self.move_gap(at);
+        if self.gap_end - self.gap_start < text.len() {
+            self.grow(text.len());
+        }
+        let end = self.gap_start + text.len();
+        self.data[self.gap_start..end].copy_from_slice(text.as_bytes());
+        self.gap_start = end;
+    }
+
+    pub fn remove(&mut self, start: usize, end: usize) -> String {
+        assert!(start <= end && self.is_boundary(end));
+        self.move_gap(start);
+        let new_end = self.gap_end + (end - start);
+        let removed = self.data[self.gap_end..new_end].to_vec();
+        self.gap_end = new_end;
+        String::from_utf8(removed).expect("text between boundaries is UTF-8")
+    }
+
+    pub fn is_boundary(&self, at: usize) -> bool {
+        at == self.len() || (at < self.len() && !is_continuation(self.byte(at)))
+    }
+
+    /// `at` から始まる文字。末尾なら `None`。
+    pub fn char_at(&self, at: usize) -> Option<char> {
+        if at >= self.len() {
+            return None;
+        }
+        let first = self.byte(at);
+        let len = match first {
+            0..0x80 => return Some(char::from(first)),
+            0x80..0xe0 => 2,
+            0xe0..0xf0 => 3,
+            _ => 4,
+        };
+        let mut bytes = [0; 4];
+        for (i, b) in bytes[..len].iter_mut().enumerate() {
+            *b = self.byte(at + i);
+        }
+        let s = core::str::from_utf8(&bytes[..len]).expect("position is on a char boundary");
+        s.chars().next()
+    }
+
+    /// `at` の直前の文字。
+    pub fn char_before(&self, at: usize) -> Option<char> {
+        let start = (0..at).rev().find(|&i| !is_continuation(self.byte(i)))?;
+        self.char_at(start)
+    }
+
+    /// `at` 以降の (位置, 文字)。
+    pub fn chars_from(&self, at: usize) -> impl Iterator<Item = (usize, char)> + '_ {
+        let mut pos = at;
+        core::iter::from_fn(move || {
+            let c = self.char_at(pos)?;
+            let item = (pos, c);
+            pos += c.len_utf8();
+            Some(item)
+        })
+    }
+
+    /// 全体を前後 2 つの断片で返す。連結せずにファイルへ書き出せる。
+    pub fn as_slices(&self) -> (&[u8], &[u8]) {
+        (&self.data[..self.gap_start], &self.data[self.gap_end..])
+    }
+
+    fn byte(&self, at: usize) -> u8 {
+        let gap = self.gap_end - self.gap_start;
+        self.data[if at < self.gap_start { at } else { at + gap }]
+    }
+
+    fn move_gap(&mut self, at: usize) {
+        assert!(self.is_boundary(at), "{at} is not a char boundary");
+        if at < self.gap_start {
+            let n = self.gap_start - at;
+            self.data.copy_within(at..self.gap_start, self.gap_end - n);
+            self.gap_start -= n;
+            self.gap_end -= n;
+        } else {
+            let n = at - self.gap_start;
+            self.data.copy_within(self.gap_end..self.gap_end + n, self.gap_start);
+            self.gap_start += n;
+            self.gap_end += n;
+        }
+    }
+
+    /// 空きが `needed` 以上になるようギャップを広げる。
+    fn grow(&mut self, needed: usize) {
+        let extra = needed.max(Self::MIN_GAP).max(self.len() / 8);
+        let old_len = self.data.len();
+        self.data.resize(old_len + extra, 0);
+        self.data.copy_within(self.gap_end..old_len, self.gap_end + extra);
+        self.gap_end += extra;
+    }
+}
+
+fn is_continuation(b: u8) -> bool {
+    b & 0xc0 == 0x80
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(b: &GapBuffer) -> String {
+        b.chars_from(0).map(|(_, c)| c).collect()
+    }
+
+    #[test]
+    fn edits_across_the_gap() {
+        let mut b = GapBuffer::new("私の名前");
+        b.insert(3, "たち");
+        b.insert(0, "a𠮷");
+        assert_eq!(text(&b), "a𠮷私たちの名前");
+        assert_eq!(b.remove(1, 8), "𠮷私");
+        assert_eq!(text(&b), "aたちの名前");
+        assert_eq!(b.char_before(4), Some('た'));
+        assert_eq!(b.char_before(0), None);
+        let (head, tail) = b.as_slices();
+        assert_eq!([head, tail].concat(), "aたちの名前".as_bytes());
+    }
+
+    #[test]
+    fn grows_with_text_on_both_sides() {
+        let mut b = GapBuffer::new("始終");
+        for _ in 0..1000 {
+            b.insert(3, "あ");
+        }
+        assert_eq!(text(&b), ["始", &"あ".repeat(1000), "終"].concat());
+    }
+
+    #[test]
+    #[should_panic(expected = "not a char boundary")]
+    fn rejects_positions_inside_a_char() {
+        GapBuffer::new("あ").insert(1, "x");
+    }
+}
