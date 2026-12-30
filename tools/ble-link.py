@@ -80,6 +80,7 @@ async def find(device, timeout):
 async def secure(device, connection, timeout):
     """前にペアリングした相手ならその鍵で、初めてならペアリングして暗号化する。"""
     peer = str(connection.peer_address)
+    log(f"DEBUG {peer} {connection.peer_address!r} {connection.peer_resolvable_address} {[(n, k.address_type, k.irk is not None, k.ltk is not None) for n, k in await device.keystore.get_all()]}")
     if await device.keystore.get(peer):
         try:
             return await asyncio.wait_for(connection.encrypt(), 10)
