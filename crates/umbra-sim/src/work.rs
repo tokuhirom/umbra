@@ -16,8 +16,8 @@ use crate::frame::STRIP;
 mod cost {
     /// キーを 1 回処理して画面を組み立てる。本文の長さによらない部分。
     pub const REFRESH: u64 = 70_000;
-    /// 折り返しの計算 1 バイトぶん。日本語 1 文字は 3 バイト。
-    pub const WRAPPED_BYTE: u64 = 690;
+    /// 折り返しの計算 1 バイトぶんと、その文字を格子に置く手間 (ADR 0026)。日本語 1 文字は 3 バイト。
+    pub const WRAPPED_BYTE: u64 = 160;
     pub const PIXEL: u64 = 52;
     pub const CONNECTION: u64 = 70;
     pub const SURFACE: u64 = 1_700;

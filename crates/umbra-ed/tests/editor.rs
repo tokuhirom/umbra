@@ -1,7 +1,12 @@
-use umbra_ed::{EDITOR_ROWS, Editor, GapBuffer, Grid, Rect, Screen, Style, wrap_paragraph};
+use umbra_ed::{COLS, EDITOR_ROWS, Editor, GapBuffer, Grid, Rect, Screen, Style, wrap_row};
 
 fn wrap(text: &str, cols: usize) -> Vec<&str> {
-    wrap_paragraph(&GapBuffer::new(text), 0, cols).iter().map(|r| &text[r.start..r.end]).collect()
+    let buffer = GapBuffer::new(text);
+    let mut rows = vec![wrap_row(&buffer, 0, cols)];
+    while rows[rows.len() - 1].end < text.len() {
+        rows.push(wrap_row(&buffer, rows[rows.len() - 1].end, cols));
+    }
+    rows.iter().map(|r| &text[r.start..r.end]).collect()
 }
 
 fn screen(ed: &mut Editor) -> Screen {
@@ -203,4 +208,86 @@ fn finds_forward_and_backward_and_wraps() {
     assert_eq!(ed.cursor(), 21);
     ed.set_cursor(4);
     assert_eq!(ed.cursor(), 3);
+}
+
+/// 目印を使って途中から計算しても、初めから計算し直したときと同じ画面になる。
+#[test]
+fn incremental_wrapping_matches_a_fresh_one() {
+    let mut seed = 1_u32;
+    let mut random = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as usize % n
+    };
+    let pieces =
+        ["あ", "漢字を", "。", "、」", "「（", "word", " ", "\t", "ー", "𠮷", "。。。。", "(("];
+    let mut text = String::new();
+    for _ in 0..1000 {
+        text += pieces[random(pieces.len())];
+    }
+    let mut ed = Editor::new(text);
+    for step in 0..1500 {
+        match random(24) {
+            0 => ed.set_cursor(random(ed.buffer().len() + 1)),
+            1 => ed.insert("\n"),
+            2 => ed.insert(&"長い貼り付け。".repeat(random(60))),
+            3 => drop(ed.undo()),
+            4 => drop(ed.redo()),
+            5 => ed.home(),
+            6 => ed.end(),
+            7..10 => ed.up(),
+            10..13 => ed.down(),
+            13 => ed.left(),
+            14 => ed.right(),
+            15 => ed.delete(),
+            16..19 => ed.backspace(),
+            _ => ed.insert(pieces[random(pieces.len())]),
+        }
+        let shown = screen(&mut ed);
+        let line = |s: &Screen, y| -> String { s.editor.row(y).iter().map(|c| c.ch).collect() };
+
+        // 画面の先頭行は操作の履歴で決まるので、全体の行のどこかに並んでいればよい
+        let text = ed.text();
+        let mut expected = Vec::new();
+        for row in text.split('\n').flat_map(|paragraph| wrap(paragraph, COLS)) {
+            let mut s = Grid::<1>::default();
+            s.put_str(0, 0, row, Style::Normal);
+            expected.push(s.row(0).iter().map(|c| c.ch).collect::<String>());
+        }
+        expected.resize(expected.len() + EDITOR_ROWS, " ".repeat(COLS));
+        let rows: Vec<_> = (0..EDITOR_ROWS).map(|y| line(&shown, y)).collect();
+        assert!(expected.windows(EDITOR_ROWS).any(|w| w == rows), "{step}: {rows:#?}");
+
+        let mut fresh = Editor::new(text);
+        fresh.set_cursor(ed.cursor());
+        let fresh = screen(&mut fresh);
+        let caret = |s: &Screen| s.editor.caret().map(|(y, col)| (line(s, y), col)).unwrap();
+        assert_eq!(caret(&shown), caret(&fresh), "{step}");
+    }
+}
+
+#[test]
+fn typing_does_not_get_slower_in_a_long_paragraph() {
+    let work = |chars: usize| {
+        let mut ed = Editor::new("段落".repeat(chars / 2));
+        // 段落の途中から打ち、画面の下端を越えて送る
+        ed.set_cursor(chars / 2 * 3);
+        screen(&mut ed);
+        ed.take_wrapped();
+        (0..400)
+            .map(|i| {
+                if i % 2 == 0 {
+                    ed.insert("字")
+                } else {
+                    ed.down()
+                }
+                screen(&mut ed);
+                ed.take_wrapped()
+            })
+            .max()
+            .unwrap()
+    };
+    let (short, long) = (work(3_000), work(30_000));
+    assert!(long <= short.max(6_000), "{short} -> {long}");
 }

@@ -1,7 +1,5 @@
 //! 折り返しと日本語禁則。
 
-use alloc::vec::Vec;
-
 use crate::buffer::GapBuffer;
 
 /// 表示上の 1 行。`end` は改行文字を含まない。
@@ -13,11 +11,28 @@ pub struct Row {
 
 const TAB_CELLS: usize = 4;
 
-/// 行頭に置けない文字。
-const NOT_AT_START: &str = "、。，．・：；！？ー〜…‥）」』】〕〉》｝］々ゝゞヽヾ\
-    ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ｡､｣ｰ,.:;!?)]}";
-/// 行末に置けない文字。
-const NOT_AT_END: &str = "（「『【〔〈《｛［｢([{";
+/// 行頭に置けない文字か。本文の全文字で呼ぶので、文字列の検索ではなく場合分けにする。
+#[rustfmt::skip]
+fn not_at_start(c: char) -> bool {
+    matches!(
+        c,
+        '、' | '。' | '，' | '．' | '・' | '：' | '；' | '！' | '？' | 'ー' | '〜' | '…' | '‥'
+        | '）' | '」' | '』' | '】' | '〕' | '〉' | '》' | '｝' | '］'
+        | '々' | 'ゝ' | 'ゞ' | 'ヽ' | 'ヾ'
+        | 'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'っ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ'
+        | 'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ッ' | 'ャ' | 'ュ' | 'ョ' | 'ヮ' | 'ヵ' | 'ヶ'
+        | '｡' | '､' | '｣' | 'ｰ'
+        | ',' | '.' | ':' | ';' | '!' | '?' | ')' | ']' | '}'
+    )
+}
+
+/// 行末に置けない文字か。
+fn not_at_end(c: char) -> bool {
+    matches!(
+        c,
+        '（' | '「' | '『' | '【' | '〔' | '〈' | '《' | '｛' | '［' | '｢' | '(' | '[' | '{'
+    )
+}
 
 /// `col` に置いた `c` が占めるセル数。
 pub fn char_cells(c: char, col: usize) -> usize {
@@ -30,18 +45,16 @@ pub fn char_cells(c: char, col: usize) -> usize {
 
 fn can_break(before: char, after: char) -> bool {
     let in_word = |c: char| c.is_ascii_graphic();
-    !NOT_AT_END.contains(before)
-        && !NOT_AT_START.contains(after)
-        && !(in_word(before) && in_word(after))
+    !(not_at_end(before) || not_at_start(after) || in_word(before) && in_word(after))
 }
 
-/// `start` から始まる段落 (改行まで) を `cols` セルで折り返す。空の段落も 1 行になる。
+/// `start` から始まる 1 行を `cols` セルで折り返す。`start` は段落 (改行まで) か行の先頭。
 ///
 /// 禁則に当たるときは前の文字ごと次の行へ送る (追い出し)。行内に折れる場所が
 /// なければ禁則を無視して `cols` で折る。
-pub fn wrap_paragraph(buffer: &GapBuffer, start: usize, cols: usize) -> Vec<Row> {
-    let mut rows = Vec::new();
-    let mut row_start = start;
+///
+/// 結果は、`start` からおよそ `cols` 文字だけで決まり、それより前の文章にはよらない。
+pub fn wrap_row(buffer: &GapBuffer, start: usize, cols: usize) -> Row {
     let mut col = 0;
     let mut break_at = None;
     let mut previous = None;
@@ -54,20 +67,13 @@ pub fn wrap_paragraph(buffer: &GapBuffer, start: usize, cols: usize) -> Vec<Row>
         if previous.is_some_and(|p| can_break(p, c)) {
             break_at = Some(pos);
         }
-        // 追い出した部分だけで行が埋まることもあるので、収まるまで繰り返す
-        while col + char_cells(c, col) > cols && pos > row_start {
-            let at = break_at.take().unwrap_or(pos);
-            rows.push(Row { start: row_start, end: at });
-            row_start = at;
-            col = buffer
-                .chars_from(at)
-                .take_while(|&(p, _)| p < pos)
-                .fold(0, |col, (_, c)| col + char_cells(c, col));
+        let next = col + char_cells(c, col);
+        if next > cols && pos > start {
+            return Row { start, end: break_at.unwrap_or(pos) };
         }
-        col += char_cells(c, col);
+        col = next;
         previous = Some(c);
         end = pos + c.len_utf8();
     }
-    rows.push(Row { start: row_start, end });
-    rows
+    Row { start, end }
 }

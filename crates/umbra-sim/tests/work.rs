@@ -120,3 +120,15 @@ fn typing_stays_within_the_limits() {
         assert!(milliseconds(&work) <= 100, "{event:?}: {work:?}");
     }
 }
+
+/// 改行のない長い段落でも、打鍵とカーソル移動の計算が段落の長さに比例しない。
+#[test]
+fn long_paragraphs_do_not_slow_down_typing() {
+    let mut device = Device::new(&"改行を入れずに続けた、長い段落の文章。".repeat(500));
+    let script = ["<down>".repeat(40), "a<enter>".repeat(20), "<up>".repeat(40)].concat();
+    for event in parse_script(&script).unwrap() {
+        let work = device.press(event);
+        let pixels = 52 * work.pixels;
+        assert!(work.instructions - pixels <= 600_000, "{event:?}: {work:?}");
+    }
+}
