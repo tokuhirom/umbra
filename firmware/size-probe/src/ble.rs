@@ -160,13 +160,14 @@ async fn carry<'s>(
         let mut replies = client.subscribe(&reply, false).await?;
         CONNECTED.signal(true);
         let send = async {
-            loop {
+            let error: BleError = loop {
                 let packet = UPLOADS.receive().await;
                 let data = &packet.data[..packet.len];
                 if let Err(e) = client.write_characteristic_without_response(&upload, data).await {
-                    return Err::<(), BleError>(e);
+                    break e;
                 }
-            }
+            };
+            Err::<(), _>(error)
         };
         let receive = async {
             loop {
