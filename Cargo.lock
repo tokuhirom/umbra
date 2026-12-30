@@ -437,6 +437,7 @@ dependencies = [
  "umbra-files",
  "umbra-hal",
  "umbra-ime",
+ "umbra-sync",
 ]
 
 [[package]]

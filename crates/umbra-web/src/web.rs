@@ -1,8 +1,11 @@
-use umbra_hal::{Key, KeyEvent};
+use std::convert::Infallible;
+use std::time::Duration;
+
+use umbra_hal::{Clock, Key, KeyEvent, Time};
 use umbra_ime::Converter;
 use umbra_ime::image::ImageDictionary;
 use umbra_ime::mock::MockDictionary;
-use umbra_sim::{Desk, Frame, Method};
+use umbra_sim::{Desk, FakeBattery, Frame, Meters, Method, parse_sync};
 
 #[cfg(target_family = "wasm")]
 use crate::local::LocalStorage as Store;
@@ -14,6 +17,7 @@ type Dict = ImageDictionary<'static, &'static [u8]>;
 
 pub struct Web {
     desk: Desk<Box<dyn Converter>, Store>,
+    meters: Meters<FakeBattery, PageClock>,
     frame: Frame,
     /// canvas に渡す形 (メモリ上で R、G、B、A の順) の画素。
     rgba: Vec<u8>,
@@ -29,14 +33,18 @@ impl Web {
         let mut desk = Desk::resume(Store::default(), method.with(MockDictionary));
         desk.app.refresh();
         let frame = Frame::new(desk.app.screen());
-        let mut web = Self { desk, frame, rgba: Vec::new(), dicts: Vec::new(), dict: None, method };
+        let meters = Meters::new(FakeBattery::default(), PageClock::default());
+        let mut web =
+            Self { desk, meters, frame, rgba: Vec::new(), dicts: Vec::new(), dict: None, method };
         web.refresh();
         web
     }
 
     /// 選んである辞書と方式のまま、保存してあるものを読み直して前回の続きを開く。
     pub fn resume(&mut self) {
+        let status = self.desk.app.status();
         self.desk = Desk::resume(std::mem::take(self.desk.storage()), self.converter());
+        self.desk.app.set_status(status);
         self.desk.app.refresh();
         self.frame = Frame::new(self.desk.app.screen());
         self.refresh();
@@ -59,6 +67,39 @@ impl Web {
         self.desk.app.set_converter(self.converter());
         self.refresh();
         true
+    }
+
+    /// 今の時刻を受け取る。表示が変わったら真を返す。
+    pub fn set_time(&mut self, time: Time) -> bool {
+        self.meters.clock_mut().0 = Some(time);
+        self.update_meters()
+    }
+
+    /// 最上部に出す仮の電池残量。`FakeBattery::parse` の形で渡す。
+    pub fn set_battery(&mut self, text: &str) -> bool {
+        let Some(battery) = FakeBattery::parse(text) else { return false };
+        self.meters.set_battery(battery);
+        self.update_meters();
+        true
+    }
+
+    /// 最上部に出す仮の同期状態。`parse_sync` の形で渡す。
+    pub fn set_sync(&mut self, text: &str) -> bool {
+        let Some(sync) = parse_sync(text) else { return false };
+        let mut status = self.desk.app.status();
+        status.sync = sync;
+        self.desk.app.set_status(status);
+        self.refresh();
+        true
+    }
+
+    fn update_meters(&mut self) -> bool {
+        let now = self.meters.clock_mut().0.map_or(0, |time| time.unix);
+        let changed = self.meters.update(&mut self.desk.app, Duration::from_secs(now));
+        if changed {
+            self.refresh();
+        }
+        changed
     }
 
     /// ブラウザの `KeyboardEvent.key` を受け取る。
@@ -112,6 +153,18 @@ impl Web {
     }
 }
 
+/// ページが最後に知らせてきた時刻。
+#[derive(Default)]
+struct PageClock(Option<Time>);
+
+impl Clock for PageClock {
+    type Error = Infallible;
+
+    fn now(&mut self) -> Result<Option<Time>, Infallible> {
+        Ok(self.0)
+    }
+}
+
 fn parse_key(name: &str) -> Option<Key> {
     let mut chars = name.chars();
     if let (Some(c @ ' '..='~'), None) = (chars.next(), chars.next()) {
@@ -160,6 +213,22 @@ mod tests {
         web.autosave();
         let saved = web.desk.storage().get("memo.md").unwrap();
         assert_eq!(saved, "前の文章。私の名前".as_bytes());
+    }
+
+    #[test]
+    fn shows_the_time_and_fake_values() {
+        let mut web = Web::new();
+        let time = Time { unix: 0, utc_offset_minutes: 540 };
+        assert!(web.set_time(time));
+        assert!(!web.set_time(Time { unix: 59, ..time }));
+        assert!(web.set_battery("7+") && web.set_sync("done"));
+        assert!(!web.set_battery("101") && !web.set_sync("?"));
+        let before = web.rgba().to_vec();
+        // 読み直しても消えない
+        web.resume();
+        assert_eq!(web.rgba(), before);
+        assert!(web.set_time(Time { unix: 60, ..time }));
+        assert_ne!(web.rgba(), before);
     }
 
     #[test]

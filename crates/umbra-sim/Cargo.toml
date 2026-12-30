@@ -14,6 +14,7 @@ umbra-ed.workspace = true
 umbra-files.workspace = true
 umbra-hal.workspace = true
 umbra-ime.workspace = true
+umbra-sync.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 # ウィンドウ表示用。X11 だけにして依存を減らす (ADR 0013)

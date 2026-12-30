@@ -14,18 +14,20 @@ use crate::session::Session;
 
 const WIDTH: usize = SCREEN_WIDTH as usize;
 const HEIGHT: usize = SCREEN_HEIGHT as usize;
+const TITLE: &str = "Umbra (電池と同期は仮の値)";
 
 pub fn run(mut session: Session, scale: Scale) -> Result<(), String> {
     let options = WindowOptions { scale, ..WindowOptions::default() };
-    let mut window = Window::new("Umbra", WIDTH, HEIGHT, options)
+    let mut window = Window::new(TITLE, WIDTH, HEIGHT, options)
         .map_err(|e| format!("ウィンドウを開けません: {e}"))?;
     window.set_target_fps(60);
     let keys = Keys::default();
     window.set_input_callback(Box::new(keys.clone()));
 
+    session.tick();
     session.app().refresh();
     let mut frame = Frame::new(session.app().screen());
-    window.set_title(&format!("Umbra - {}", session.describe(&[])));
+    window.set_title(&format!("{TITLE} - {}", session.describe(&[])));
 
     while window.is_open() {
         // 借用したまま処理すると、次の入力を受け取れない
@@ -37,7 +39,7 @@ pub fn run(mut session: Session, scale: Scale) -> Result<(), String> {
             let dirty = session.app().refresh();
             frame.paint(session.app().screen(), &dirty);
             let ms = start.elapsed().as_secs_f64() * 1000.0;
-            window.set_title(&format!("Umbra - {}、{ms:.1} ms", session.describe(&dirty)));
+            window.set_title(&format!("{TITLE} - {}、{ms:.1} ms", session.describe(&dirty)));
         }
         if session.tick() {
             let dirty = session.app().refresh();

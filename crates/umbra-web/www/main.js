@@ -30,6 +30,7 @@ let wasm;
 /** ファイルの置き場所。`localStorage` と同じ使い方をする。 */
 let files;
 let saveTimer = 0;
+let clockTimer = 0;
 /** 選び直しが続いたとき、最後に選んだものだけを使うための番号。 */
 let choice = 0;
 
@@ -298,6 +299,24 @@ function restoreSettings() {
   }
 }
 
+// ---- 最上部の表示
+
+/** 時計を進める。次は、分が変わるときに呼ばれる。 */
+function tick() {
+  clearTimeout(clockTimer);
+  const now = new Date();
+  if (wasm.umbra_time(Math.floor(now / 1000), -now.getTimezoneOffset())) draw();
+  clockTimer = setTimeout(tick, 60_000 - (now % 60_000) + 50);
+}
+
+function showFakes() {
+  send($("battery").value);
+  wasm.umbra_battery();
+  send($("sync").value);
+  wasm.umbra_sync();
+  draw();
+}
+
 // ---- 入力
 
 function onKey(event) {
@@ -391,12 +410,14 @@ async function start() {
   const module = await fetchBytes("umbra_web.wasm");
   await openFiles();
   wasm = (await WebAssembly.instantiate(module, { env: imports })).instance.exports;
-  draw();
+  showFakes();
+  tick();
   await applySettings();
 
   canvas.addEventListener("keydown", onKey);
   mountKeyboard($("keyboard"), press);
   for (const element of settings) element.addEventListener("change", applySettings);
+  for (const id of ["battery", "sync"]) $(id).addEventListener("change", showFakes);
   $("copy").addEventListener("click", onCopy);
   $("clear").addEventListener("click", onClear);
   $("clear").addEventListener("blur", disarmClear);
@@ -404,7 +425,7 @@ async function start() {
   if (window.top === window) $("download").addEventListener("click", onDownload);
   else $("download").hidden = true;
   addEventListener("pagehide", suspend);
-  document.addEventListener("visibilitychange", () => document.hidden && suspend());
+  document.addEventListener("visibilitychange", () => (document.hidden ? suspend() : tick()));
   canvas.focus();
 }
 

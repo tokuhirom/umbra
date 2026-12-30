@@ -10,6 +10,7 @@ mod crc32;
 mod head;
 mod message;
 mod sha256;
+mod state;
 mod unsent;
 mod uplink;
 
@@ -17,6 +18,7 @@ pub use crc32::crc32;
 pub use head::{Head, is_safe_path};
 pub use message::{Error, MIN_WRITE_LEN, Message, Reason};
 pub use sha256::{Digest, Sha256, digest_file, sha256};
+pub use state::SyncState;
 pub use unsent::Unsent;
 pub use uplink::{End, Event, Step, Uplink};
 

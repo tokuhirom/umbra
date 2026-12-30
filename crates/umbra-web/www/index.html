@@ -47,6 +47,28 @@
   </div>
 
   <div class="controls">
+    <label>電池 (仮の値)
+      <select id="battery">
+        <option>100</option>
+        <option value="85" selected>85</option>
+        <option value="85+">85 充電中</option>
+        <option>9</option>
+        <option value="none">値なし</option>
+      </select>
+    </label>
+    <label>同期 (仮の値)
+      <select id="sync">
+        <option value="none">未設定</option>
+        <option value="pending" selected>未送信</option>
+        <option value="sending">送信中</option>
+        <option value="done">送信済み</option>
+        <option value="failed">失敗</option>
+      </select>
+    </label>
+  </div>
+  <p>画面の右上は、入力モード、同期、電池、時計です。電池と同期はまだつながっていないので、上で選んだ値を出します。時計はこの端末の時刻です。</p>
+
+  <div class="controls">
     <label class="check"><input id="keyboard-shown" type="checkbox"> 画面のキーボード</label>
     <button id="copy" type="button">文章をコピー</button>
     <button id="download" type="button">ファイルに保存</button>

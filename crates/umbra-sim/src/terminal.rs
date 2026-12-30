@@ -18,11 +18,13 @@ pub fn run(mut session: Session) -> Result<(), String> {
 }
 
 fn run_raw(session: &mut Session) -> io::Result<()> {
+    session.tick();
     let dirty = session.app().refresh();
     let mut status = session.describe(&dirty);
     loop {
         let app = session.app();
-        let mut out = format!("\x1b[H{}\r\n{status}\x1b[K", draw(app, "\r\n", true));
+        let mut out =
+            format!("\x1b[H{}\r\n{status}、電池と同期は仮の値\x1b[K", draw(app, "\r\n", true));
         let screen = app.screen();
         // 1 始まり。本文はステータス行と罫線の下
         let prompt = screen.status.caret().map(|(_, col)| (1, col));
