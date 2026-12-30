@@ -9,9 +9,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-# ウィンドウ表示用。X11 だけにして依存を減らす (ADR 0013)
-minifb = { version = "0.29.1", default-features = false, features = ["x11"] }
 umbra-draw.workspace = true
 umbra-ed.workspace = true
 umbra-hal.workspace = true
 umbra-ime.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# ウィンドウ表示用。X11 だけにして依存を減らす (ADR 0013)
+minifb = { version = "0.29.1", default-features = false, features = ["x11"] }

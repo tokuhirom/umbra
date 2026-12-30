@@ -47,7 +47,8 @@ impl Method {
         (1..=9).contains(&n).then_some(Self::Longest(n))
     }
 
-    fn with<D: Dictionary + 'static>(self, dict: D) -> Box<dyn Converter> {
+    /// `dict` を使う変換器を作る。
+    pub fn with<D: Dictionary + 'static>(self, dict: D) -> Box<dyn Converter> {
         match self {
             Self::Lattice(margin) => Box::new(LatticeConverter::new(dict).with_open_margin(margin)),
             Self::Longest(n) => Box::new(LongestMatchConverter::new(dict, n)),

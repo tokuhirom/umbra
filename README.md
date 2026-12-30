@@ -15,6 +15,8 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 拡大率は `--scale 1`、`2`、`4` で選べます。2 つ目は端末で動きます (40 桁 × 22 行以上)。3 つ目はキー列を流し、
 キーごとの状態と描き直した矩形、最後の画面を表示します。
 
+ブラウザで動く [Web 版](https://tokuhirom.github.io/umbra/)もあります (`main` から公開)。
+
 保存は `Esc` に続けて `s` です。保存せずにウィンドウを閉じると、文章を `memo.md.unsaved1` のような別名で残します。
 
 何も指定しないと、辞書は 40 語ほどのモックです (実際の辞書は「変換辞書を作って質を測る」)。入っている語は
@@ -43,6 +45,7 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 | `umbra-sync` | BLE で送る断片と outbox の形式 | ○ | 使わない |
 | `umbra-hal` | ハードウェアのトレイト定義 | ○ | 使わない |
 | `umbra-sim` | IME とエディタをつないだ PC 用シミュレータ | - | - |
+| `umbra-web` | シミュレータを WebAssembly にした Web 版 | - | - |
 | `umbra-dictgen` | Mozc の公開辞書を縮めるツールと、変換の質の測定 (PC 用) | - | - |
 
 実機で動かすクレートは外部クレートに依存していません。シミュレータだけ、ウィンドウの表示に `minifb` を使います。
@@ -87,6 +90,18 @@ $ cargo run --release -p umbra-dictgen -- eval target/dict/2000000-512.umd latti
 $ cargo run --release -p umbra-sim -- --dict target/dict/2000000-512.umd --method lattice --method open300 memo.md
 $ cargo run --release -p umbra-sim -- --dict target/dict/6500000-512.umd --sd 1 memo.md
 ```
+
+### Web 版
+
+```console
+$ rustup target add wasm32-unknown-unknown
+$ tools/build-web.sh
+$ python3 -m http.server -d target/web
+```
+
+辞書の元データ (Mozc) を取ってきて、2MB、6.5MB、10MB の辞書も作ります。`main` に入ると GitHub Actions が
+同じものを GitHub Pages に出します。最初に 1 度だけ、リポジトリの Settings > Pages で Source を
+「GitHub Actions」にしておきます。
 
 ## ライセンス
 

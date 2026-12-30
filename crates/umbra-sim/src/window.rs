@@ -2,22 +2,19 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::convert::Infallible;
 use std::io;
 use std::rc::Rc;
 use std::time::Instant;
 
 use minifb::{InputCallback, Scale, Window, WindowOptions};
-use umbra_draw::{Font, SHINONOME, Theme, paint};
-use umbra_ed::{Rect, SCREEN_HEIGHT, SCREEN_WIDTH};
-use umbra_hal::{Display, Key, KeyEvent};
+use umbra_ed::{SCREEN_HEIGHT, SCREEN_WIDTH};
+use umbra_hal::{Key, KeyEvent};
+use umbra_sim::Frame;
 
 use crate::session::Session;
 
 const WIDTH: usize = SCREEN_WIDTH as usize;
 const HEIGHT: usize = SCREEN_HEIGHT as usize;
-/// 一度に送る画素数。文字 1 行ぶん。
-const STRIP: usize = WIDTH * 22;
 
 pub fn run(mut session: Session, scale: Scale) -> Result<(), String> {
     let options = WindowOptions { scale, ..WindowOptions::default() };
@@ -27,12 +24,8 @@ pub fn run(mut session: Session, scale: Scale) -> Result<(), String> {
     let keys = Keys::default();
     window.set_input_callback(Box::new(keys.clone()));
 
-    let font = Font::from_bytes(SHINONOME).expect("同梱のフォント");
-    let mut frame = Frame { pixels: vec![0; WIDTH * HEIGHT] };
-    let mut strip = vec![0; STRIP];
     session.app.refresh();
-    let all = Rect { x: 0, y: 0, width: SCREEN_WIDTH, height: SCREEN_HEIGHT };
-    frame.paint(&session, &[all], &font, &mut strip);
+    let mut frame = Frame::new(session.app.screen());
     window.set_title(&format!("Umbra - {}", session.describe(&[])));
 
     while window.is_open() {
@@ -43,11 +36,11 @@ pub fn run(mut session: Session, scale: Scale) -> Result<(), String> {
                 return Ok(());
             }
             let dirty = session.app.refresh();
-            frame.paint(&session, &dirty, &font, &mut strip);
+            frame.paint(session.app.screen(), &dirty);
             let ms = start.elapsed().as_secs_f64() * 1000.0;
             window.set_title(&format!("Umbra - {}、{ms:.1} ms", session.describe(&dirty)));
         }
-        window.update_with_buffer(&frame.pixels, WIDTH, HEIGHT).map_err(|e| e.to_string())?;
+        window.update_with_buffer(frame.pixels(), WIDTH, HEIGHT).map_err(|e| e.to_string())?;
     }
     // 閉じるボタンは止められないので、書きかけの文章を別のファイルに残す
     match session.rescue() {
@@ -60,38 +53,6 @@ pub fn run(mut session: Session, scale: Scale) -> Result<(), String> {
 
 fn rescue_failed(e: &io::Error, session: &Session) -> String {
     format!("未保存の文章を残せませんでした: {e}\n\n{}", session.app.editor().text())
-}
-
-/// 画面の代わり。0RGB の 32 ビットで持つ。
-struct Frame {
-    pixels: Vec<u32>,
-}
-
-impl Frame {
-    fn paint(&mut self, session: &Session, dirty: &[Rect], font: &Font, strip: &mut [u16]) {
-        for &rect in dirty {
-            let Ok(()) = paint(session.app.screen(), rect, font, &Theme::default(), strip, self);
-        }
-    }
-}
-
-impl Display for Frame {
-    type Error = Infallible;
-
-    fn blit(&mut self, x: u16, y: u16, w: u16, _: u16, pixels: &[u16]) -> Result<(), Infallible> {
-        for (row, line) in pixels.chunks(usize::from(w)).enumerate() {
-            let start = (usize::from(y) + row) * WIDTH + usize::from(x);
-            for (to, &from) in self.pixels[start..].iter_mut().zip(line) {
-                *to = rgb888(from);
-            }
-        }
-        Ok(())
-    }
-}
-
-fn rgb888(c: u16) -> u32 {
-    let (r, g, b) = (u32::from(c >> 11), u32::from(c >> 5 & 0x3f), u32::from(c & 0x1f));
-    (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2)
 }
 
 /// 届いた順のキー入力。文字と特殊キーの順番が入れ替わらないよう、1 本の列にする。
@@ -193,10 +154,5 @@ mod tests {
         let expected =
             [(Key::Char('a'), false), (Key::Enter, false), (Key::Left, true), (Key::F(1), false)];
         assert_eq!(events, expected);
-    }
-
-    #[test]
-    fn expands_colors() {
-        assert_eq!([rgb888(0), rgb888(0xffff), rgb888(0xf800)], [0, 0xffffff, 0xff0000]);
     }
 }
