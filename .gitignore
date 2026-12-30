@@ -1,2 +1,6 @@
 /target
 __pycache__/
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/gate/build/

@@ -1,0 +1,170 @@
+package umbra.gate
+
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/**
+ * 原稿を受け取って Vault に保存する。
+ *
+ * [vault] は原稿の保管場所、[private] はアプリだけが使う場所。作り直しても途中から続ける。
+ * 届いた順に 1 つずつ [receive] に渡すこと。複数のスレッドから同時に呼んではいけない。
+ */
+class Gate @Throws(IOException::class) constructor(private val vault: Files, private val private: Files) {
+    /** 受け取りかけの転送。 */
+    private class Partial(val id: Long, val total: UInt, var received: UInt) {
+        /** 最後に相手へ知らせた位置。 */
+        var reported = received
+    }
+
+    private data class Saved(val id: Long, val renamed: Boolean, val path: String)
+
+    private var partial: Partial? = private.read(PARTIAL)?.let(::readPartial)
+
+    /** 原稿ごとに、最後に保存したもの。新しい順。 */
+    private var saved: List<Saved> =
+        private.read(SAVED)?.decodeToString().orEmpty().lines().mapNotNull(::readSaved)
+
+    /** 届いた書き込みを処理し、通知で返すものを返す。[now] は `Hello` が来たときだけ呼ぶ。 */
+    fun receive(data: ByteArray, now: () -> Message.Time): Message? {
+        val message =
+            try {
+                Message.decode(data)
+            } catch (e: MessageException) {
+                // 版が違うときも返事をし、相手がこちらの版に気付けるようにする
+                return if (e.problem == Problem.UNSUPPORTED_VERSION) now() else null
+            }
+        return when (message) {
+            Message.Hello -> now()
+            is Message.Offer -> offer(message.id, message.total)
+            is Message.Data -> data(message)
+            else -> null
+        }
+    }
+
+    private fun offer(id: Long, total: UInt): Message {
+        saved.find { it.id == id }?.let { return Message.Saved(id, it.renamed) }
+        if (total > MAX_TOTAL) return Message.Refused(id, Reason.TOO_LARGE)
+        val p = partial
+        if (p == null || p.id != id || p.total != total) return start(id, total)
+        // 全部届いた後、保存する前に止まっていた
+        if (p.received >= total) return commit(id, total)
+        p.reported = p.received
+        return Message.Want(id, p.received)
+    }
+
+    private fun start(id: Long, total: UInt): Message {
+        partial = null
+        val header = ByteBuffer.allocate(PARTIAL_HEADER_LEN).order(ByteOrder.LITTLE_ENDIAN)
+        return try {
+            private.replace(PARTIAL, header.putLong(id).putInt(total.toInt()).array())
+            partial = Partial(id, total, 0u)
+            Message.Want(id, 0u)
+        } catch (_: IOException) {
+            Message.Refused(id, Reason.STORAGE)
+        }
+    }
+
+    private fun data(data: Message.Data): Message? {
+        val p = partial?.takeIf { it.id == data.id && it.received == data.offset } ?: return null
+        val len = data.payload.size.toUInt()
+        if (len == 0u || len > p.total - p.received) return null
+        try {
+            private.append(PARTIAL, data.payload)
+        } catch (_: IOException) {
+            // どこまで書けたか分からない
+            partial = null
+            return Message.Refused(p.id, Reason.STORAGE)
+        }
+        p.received += len
+        if (p.received == p.total) return commit(p.id, p.total)
+        if (p.received - p.reported < REPORT_EVERY) return null
+        p.reported = p.received
+        return Message.Want(p.id, p.received)
+    }
+
+    private fun commit(id: Long, total: UInt): Message =
+        try {
+            save(id) ?: start(id, total)
+        } catch (_: IOException) {
+            Message.Refused(id, Reason.STORAGE)
+        }
+
+    /** 届いたデータが壊れていれば `null`。 */
+    private fun save(id: Long): Message? {
+        val data = private.read(PARTIAL)?.drop(PARTIAL_HEADER_LEN) ?: return null
+        val head = Head.decode(data) ?: return null
+        val body = data.drop(head.length)
+        if (ByteBuffer.wrap(sha256(data.copyOf(head.length))).order(ByteOrder.LITTLE_ENDIAN).getLong() != id) return null
+        if (Digest.of(body) != head.digest) return null
+        if (!isSafePath(head.path)) return Message.Refused(id, Reason.PATH)
+
+        val target = chooseTarget(head)
+        if (!target.same) vault.replace(target.path, body)
+        val entry = Saved(id, target.path != head.path, head.path)
+        saved = (listOf(entry) + saved.filter { it.path != head.path }).take(MAX_SAVED)
+        val lines = saved.joinToString("") {
+            "${it.id.toHexString()}\t${if (it.renamed) 1 else 0}\t${it.path}\n"
+        }
+        private.replace(SAVED, lines.encodeToByteArray())
+        return Message.Saved(id, entry.renamed)
+    }
+
+    /** 保存する先と、すでに同じ内容か。 */
+    private class Target(val path: String, val same: Boolean)
+
+    /** 相手が知っている内容だけを上書きする。それ以外は Vault 側で書いたものなので残し、別の名前にする。 */
+    private fun chooseTarget(head: Head): Target {
+        var vacant: String? = null
+        var number = 0
+        while (true) {
+            val path = numbered(head.path, number)
+            val digest = vault.read(path)?.let(Digest::of)
+            if (digest == head.digest) return Target(path, same = true)
+            if (digest != null && digest in head.known) return Target(path, same = false)
+            if (digest == null) {
+                val first = vacant ?: path
+                // 元の名前が消されていても、前に付けた別名に続きを書く
+                if (number > 0) return Target(first, same = false)
+                vacant = first
+            }
+            number++
+        }
+    }
+
+    companion object {
+        /** 受け取るデータの上限 (バイト)。 */
+        val MAX_TOTAL = 16u * 1024u * 1024u
+
+        /** 前に知らせてからこれだけ届くたびに、位置を知らせる。 */
+        private const val REPORT_EVERY = 2048u
+        private const val PARTIAL = "partial"
+        private const val PARTIAL_HEADER_LEN = 12
+        private const val SAVED = "saved"
+        private const val MAX_SAVED = 1000
+
+        private fun readPartial(data: ByteArray): Partial? {
+            if (data.size < PARTIAL_HEADER_LEN) return null
+            val header = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+            val received = (data.size - PARTIAL_HEADER_LEN).toUInt()
+            return Partial(header.getLong(), header.getInt().toUInt(), received)
+        }
+
+        private fun readSaved(line: String): Saved? {
+            val fields = line.split('\t', limit = 3)
+            if (fields.size != 3) return null
+            val id = fields[0].toULongOrNull(16) ?: return null
+            return Saved(id.toLong(), fields[1] == "1", fields[2])
+        }
+
+        private fun ByteArray.drop(n: Int) = copyOfRange(minOf(n, size), size)
+
+        /** 0 なら元のまま。1 からは `memo (PicoCalc).md`、`memo (PicoCalc 2).md` のような名前にする。 */
+        private fun numbered(path: String, number: Int): String {
+            if (number == 0) return path
+            val dot = path.lastIndexOf('.').takeIf { it > path.lastIndexOf('/') } ?: path.length
+            val suffix = if (number == 1) " (PicoCalc)" else " (PicoCalc $number)"
+            return path.substring(0, dot) + suffix + path.substring(dot)
+        }
+    }
+}

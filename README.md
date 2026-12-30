@@ -59,7 +59,8 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 | `umbra-ed` | テキストバッファ、折り返しと禁則、差分矩形 | ○ | 使う |
 | `umbra-files` | 原稿ファイルの一覧、切り替え、保存 | ○ | 使う |
 | `umbra-draw` | 文字の格子をフォントで画素にする | ○ | 使わない |
-| `umbra-sync` | BLE で送る断片と outbox の形式 | ○ | 使わない |
+| `umbra-sync` | 原稿を BLE で送る形式と、PicoCalc 側の手順 | ○ | 使う |
+| `umbra-gate` | 受け取る側 (Android) の手本。同期のテストに使う | ○ | 使う |
 | `umbra-hal` | ハードウェアのトレイト定義 | ○ | 使わない |
 | `umbra-sim` | IME とエディタをつないだ PC 用シミュレータ | - | - |
 | `umbra-web` | シミュレータを WebAssembly にした Web 版 | - | - |
@@ -79,11 +80,24 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 $ cargo test
 $ cargo clippy --all-targets
 $ rustup target add thumbv7em-none-eabi
-$ cargo check --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-files
+$ cargo check --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-files -p umbra-gate
 ```
 
 最後のコマンドは `std` のないターゲットでビルドできることの確認です。
 実機のボードに合わせたビルドはまだ試していません。
+
+### Android との同期
+
+[`android/gate`](android/gate) は、原稿を受け取って保存する Kotlin の部品です。画面と BLE の部分はまだありません。
+形式と手順は[同期の形式と手順](docs/sync-protocol.md)にあります。JDK 21 で動きます。
+
+```console
+$ UMBRA_TRACES=/tmp/traces.txt cargo test -p umbra-gate
+$ cd android && UMBRA_TRACES=/tmp/traces.txt ./gradlew test
+```
+
+1 つ目は、欠けや切断だらけの仮想の通信路で両側 (どちらも Rust) をつなぎ、起きたやりとりを書き出します。2 つ目は、
+それと[共通のテストデータ](testdata/sync/README.md)を、Kotlin の実装で再生します。
 
 ### 変換辞書を作って質を測る
 

@@ -19,5 +19,12 @@ jobs:
       - run: cargo +stable fmt --all --check
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo +stable test --workspace --locked
-      - run: cargo +stable check --locked --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-files
+        env:
+          UMBRA_TRACES: ${{ runner.temp }}/traces.txt
+      # Android 側の実装が、Rust のテストで起きたのと同じやりとりを再生する
+      - run: ./gradlew --no-daemon test
+        working-directory: android
+        env:
+          UMBRA_TRACES: ${{ runner.temp }}/traces.txt
+      - run: cargo +stable check --locked --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-files -p umbra-gate
       - run: cargo +stable check --locked --target wasm32-unknown-unknown -p umbra-web

@@ -411,6 +411,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "umbra-gate"
+version = "0.1.0"
+dependencies = [
+ "umbra-files",
+ "umbra-hal",
+ "umbra-sync",
+]
+
+[[package]]
 name = "umbra-hal"
 version = "0.1.0"
 
@@ -433,6 +442,9 @@ dependencies = [
 [[package]]
 name = "umbra-sync"
 version = "0.1.0"
+dependencies = [
+ "umbra-hal",
+]
 
 [[package]]
 name = "umbra-web"

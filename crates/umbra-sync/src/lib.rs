@@ -1,36 +1,33 @@
-//! BLE 同期プロトコルのデータ形式。
+//! PicoCalc から Android へ原稿を送る手順。
 //!
-//! `no_std` で、`alloc` も使わない。整数はすべてリトルエンディアン。
-//!
-//! 送る側は outbox のレコードを [`chunks`] で分割してそのまま送り、受ける側は
-//! [`Chunk::offset`] の位置に書き込んで復元する。レコードには作成時に決まる
-//! [`ItemId`] が付くので、受信側が適用済みの ID を覚えておけば再送しても重複しない。
+//! `no_std` + `alloc`。形式と手順は `docs/sync-protocol.md` にある。時計も無線も持たず、呼び出し側が
+//! 時刻と届いたバイト列を渡し、返ってきたバイト列を送る。本文は RAM に置かず、送る分だけカードから読む。
 #![no_std]
 
-mod chunk;
+extern crate alloc;
+
 mod crc32;
-mod outbox;
+mod head;
+mod message;
+mod sha256;
+mod unsent;
+mod uplink;
 
-pub use chunk::{CHUNK_HEADER_LEN, Chunk, chunks};
 pub use crc32::crc32;
-pub use outbox::{ItemId, Operation, OutboxItem, Records};
+pub use head::{Head, is_safe_path};
+pub use message::{Error, MIN_WRITE_LEN, Message, Reason};
+pub use sha256::{Digest, Sha256, digest_file, sha256};
+pub use unsent::Unsent;
+pub use uplink::{End, Event, Step, Uplink};
 
-/// 仮の UUID。`umbra-gate` と合わせて確定させる。
+/// 受け取る側が用意する GATT サービス。
 pub const SERVICE_UUID: u128 = 0x7cca2b3b1ee9422f95716ce0895bb3fc;
 /// PicoCalc から Android への書き込み。
 pub const UPLOAD_UUID: u128 = 0x0a4e4cd0576c484da2f3d0ac9ae8748d;
-/// Android から PicoCalc への受領通知。
-pub const ACK_UUID: u128 = 0x565037fc82af4c608561cd514a5d83d6;
+/// Android から PicoCalc への通知。
+pub const REPLY_UUID: u128 = 0x565037fc82af4c608561cd514a5d83d6;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Error {
-    /// 出力先が足りない、または長さがフィールドの上限を超える。
-    TooLong,
-    /// 途中で終わっている。追記中に電源が落ちたレコードもこれになる。
-    Truncated,
-    BadMagic,
-    UnsupportedVersion(u8),
-    BadCrc,
-    /// CRC は合うが内容が不正。
-    Malformed,
-}
+/// 受け取ったと確かめられていないデータを、続けて送ってよい量 (バイト)。
+pub const WINDOW: u32 = 4096;
+/// 受け取る側は、前に知らせてからこれだけ届くたびに位置を知らせる。
+pub const REPORT_EVERY: u32 = WINDOW / 2;
