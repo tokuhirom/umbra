@@ -101,13 +101,15 @@ struct Cache<R, const N: usize> {
     slots: [Option<(u32, u32)>; N],
     data: Box<[[u8; BLOCK_LEN]]>,
     clock: u32,
+    /// 最後に使った枠。
+    last: usize,
 }
 
 impl<R: BlockReader, const N: usize> BlockCache<R, N> {
     pub fn new(reader: R) -> Self {
         const { assert!(N > 0) };
         let data = alloc::vec![[0; BLOCK_LEN]; N].into_boxed_slice();
-        Self(RefCell::new(Cache { reader, slots: [None; N], data, clock: 0 }))
+        Self(RefCell::new(Cache { reader, slots: [None; N], data, clock: 0, last: 0 }))
     }
 }
 
@@ -116,6 +118,10 @@ impl<R: BlockReader, const N: usize> WordStore for BlockCache<R, N> {
         let mut cache = self.0.borrow_mut();
         let cache = &mut *cache;
         let block = u32::try_from(at / BLOCK_LEN).ok()?;
+        // 1 バイトずつ続けて読むことが多い。最後に使った枠なら、探すことも時刻の更新も要らない
+        if cache.slots[cache.last].is_some_and(|(b, _)| b == block) {
+            return Some(cache.data[cache.last][at % BLOCK_LEN]);
+        }
         cache.clock = cache.clock.wrapping_add(1);
         let now = cache.clock;
         let hit = cache.slots.iter().position(|s| s.is_some_and(|(b, _)| b == block));
@@ -134,6 +140,7 @@ impl<R: BlockReader, const N: usize> WordStore for BlockCache<R, N> {
             }
         };
         cache.slots[slot] = Some((block, now));
+        cache.last = slot;
         Some(cache.data[slot][at % BLOCK_LEN])
     }
 }
