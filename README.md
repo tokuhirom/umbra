@@ -56,7 +56,7 @@ $ cargo check --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-syn
 ```
 
 最後のコマンドは `std` のないターゲットでビルドできることの確認です。
-ESP32-S3 (Xtensa) 向けのビルドはまだ試していません。
+実機のボードに合わせたビルドはまだ試していません。
 
 ### 変換辞書を作って質を測る
 
