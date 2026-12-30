@@ -223,3 +223,31 @@ fn registered_words_can_be_edited_like_a_text() {
     press(&mut d, "ruritoshizuku<space><enter>");
     assert_eq!(d.app.editor().text(), "LLと雨");
 }
+
+#[test]
+fn a_failed_switch_keeps_the_list_and_the_text() {
+    let mut d = desk(&[("a.md", "あ")]);
+    d.storage().put("b.md", vec![0x82, 0xa0]);
+    d.storage().put("c.md", vec![b'a'; umbra_files::MAX_LEN + 1]);
+    press(&mut d, "<esc>o<enter>- <esc>o<down><enter>");
+    let [status, first, dock, _] = rows(&d);
+    assert!(status.starts_with("ファイル: "));
+    assert_eq!((first.as_str(), dock.as_str()), ("a.md", "UTF-8 の文章ではないので開けません"));
+    press(&mut d, "<down><enter>");
+    assert_eq!(rows(&d)[2], "129KB は大きすぎます (128KB まで)");
+    press(&mut d, "<esc>");
+    assert_eq!((d.app.path(), d.app.editor().text().as_str()), ("a.md", "- あ"));
+    // 手放していないので、元に戻すこともできる
+    press(&mut d, "<esc>u<esc>");
+    assert_eq!(d.app.editor().text(), "あ");
+}
+
+#[test]
+fn unreadable_learning_is_not_overwritten() {
+    let mut storage = MemoryStorage::default();
+    storage.put(".umbra/learned.tsv", "あめ\t飴\n");
+    storage.broken_reads = 1..2;
+    let mut d = Desk::resume(storage, LatticeConverter::new(MockDictionary));
+    press(&mut d, "watashinonamae<space><space><enter><esc>s");
+    assert_eq!(saved(&mut d, ".umbra/learned.tsv").as_deref(), Some("あめ\t飴\n"));
+}

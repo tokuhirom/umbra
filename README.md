@@ -64,6 +64,7 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 | `umbra-sim` | IME とエディタをつないだ PC 用シミュレータ | - | - |
 | `umbra-web` | シミュレータを WebAssembly にした Web 版 | - | - |
 | `umbra-dictgen` | Mozc の公開辞書を縮めるツールと、変換の質の測定 (PC 用) | - | - |
+| `umbra-heap-test` | アプリが使うヒープの最大量の測定 (PC 用) | - | - |
 
 実機で動かすクレートは外部クレートに依存していません。シミュレータだけ、ウィンドウの表示に `minifb` を使います。
 変換方式は `umbra-ime` の `Converter` トレイトで
