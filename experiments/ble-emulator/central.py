@@ -8,7 +8,7 @@ from bumble.transport import open_transport
 SERVICE = UUID('7cca2b3b-1ee9-422f-9571-6ce0895bb3fc')
 UPLOAD = UUID('0a4e4cd0-576c-484d-a2f3-d0ac9ae8748d')
 REPLY = UUID('565037fc-82af-4c60-8561-cd514a5d83d6')
-ROUNDS, PACKETS = 10, 200
+ROUNDS, PACKETS = 20, 200
 
 
 async def one_round(device, last):
@@ -39,20 +39,29 @@ async def one_round(device, last):
     await peer.subscribe(reply, lambda value: got.append(bytes(value)))
     connected = time.monotonic()
     sent = [i.to_bytes(4, 'little') * ((mtu - 3) // 4) for i in range(1, PACKETS + 1)]
-    for data in sent:
-        await upload.write_value(data, with_response=False)
-    deadline = time.monotonic() + 10
-    while len(got) < len(sent) and time.monotonic() < deadline:
-        await asyncio.sleep(0.01)
+    # 手順と同じく、4 KB 送っては返事を待つ。2 秒来なければ、そこから送り直す
+    done = resent = 0
+    while done < len(sent) and resent < 20:
+        window = sent[done:done + 4096 // mtu + 1]
+        got.clear()
+        for data in window:
+            await upload.write_value(data, with_response=False)
+        deadline = time.monotonic() + 2
+        while len(got) < len(window) and time.monotonic() < deadline:
+            await asyncio.sleep(0.002)
+        ok = 0
+        while ok < len(got) and ok < len(window) and got[ok] == window[ok]:
+            ok += 1
+        done += ok
+        resent += ok < len(window)
     ended = time.monotonic()
     print(f'scan {scanned - start:.2f}s connect {connected - scanned:.2f}s mtu {mtu} '
-          f'echo {len(got)}/{len(sent)} in {ended - connected:.2f}s '
-          f'{"same" if list(got) == sent else "DIFFERENT"}', flush=True)
+          f'echo {done}/{len(sent)} in {ended - connected:.2f}s resent {resent}', flush=True)
     if last:
         await upload.write_value(b'\0', with_response=False)
         await asyncio.sleep(1)
     await connection.disconnect()
-    return list(got) == sent
+    return done == len(sent)
 
 
 async def main():
