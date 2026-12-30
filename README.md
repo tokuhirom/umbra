@@ -37,6 +37,7 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 | `umbra-sync` | BLE で送る断片と outbox の形式 | ○ | 使わない |
 | `umbra-hal` | ハードウェアのトレイト定義 | ○ | 使わない |
 | `umbra-sim` | IME とエディタをつないだ PC 用シミュレータ | - | - |
+| `umbra-dictgen` | Mozc の公開辞書を縮めるツールと、変換の質の測定 (PC 用) | - | - |
 
 外部クレートには依存していません。変換方式は `umbra-ime` の `Converter` トレイトで
 差し替えられます。
@@ -56,6 +57,20 @@ $ cargo check --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-syn
 
 最後のコマンドは `std` のないターゲットでビルドできることの確認です。
 ESP32-S3 (Xtensa) 向けのビルドはまだ試していません。
+
+### 変換辞書を作って質を測る
+
+```console
+$ git clone --depth 1 https://github.com/google/mozc
+$ mkdir -p target/dict
+$ cargo run --release -p umbra-dictgen -- build mozc/src/data/dictionary_oss target/dict 2000000:512
+$ python3 tools/prepare-eval.py gsd ja_gsd-ud-test.conllu > target/dict/gsd.tsv
+$ cargo run --release -p umbra-dictgen -- eval target/dict/2000000-512.umd lattice target/dict/gsd.tsv
+```
+
+評価文は [UD Japanese-GSD](https://github.com/UniversalDependencies/UD_Japanese-GSD) のものです。
+測定結果は [ADR 0011](docs/adr/0011-mozc-dictionary-in-2mb.md) にあります。
+シミュレータはまだこの辞書を使いません。
 
 ## ライセンス
 

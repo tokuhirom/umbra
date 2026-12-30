@@ -1,0 +1,12 @@
+[package]
+name = "umbra-dictgen"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+umbra-ime.workspace = true
+
+[lints]
+workspace = true
