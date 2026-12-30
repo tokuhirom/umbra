@@ -65,8 +65,7 @@ impl<D: Dictionary> LatticeConverter<D> {
 
 impl<D: Dictionary> Converter for LatticeConverter<D> {
     fn convert(&self, reading: &str) -> Vec<Segment> {
-        let words =
-            Lattice::new(&self.dict, reading, self.open_margin > 0).best_path(self.open_margin);
+        let words = Lattice::new(&self.dict, reading, self.open_margin).best_path();
         let mut segments = Vec::new();
         let mut first = 0;
         for i in 1..=words.len() {
@@ -83,8 +82,7 @@ impl<D: Dictionary> Converter for LatticeConverter<D> {
     }
 
     fn convert_as_one(&self, reading: &str) -> Segment {
-        let words =
-            Lattice::new(&self.dict, reading, self.open_margin > 0).best_path(self.open_margin);
+        let words = Lattice::new(&self.dict, reading, self.open_margin).best_path();
         self.segment(reading, &words)
     }
 }
@@ -131,22 +129,24 @@ struct Node {
     functional: bool,
 }
 
-/// `keep_all` なら、ノードは開始位置の順に並ぶ。
+/// ノードを何個ずつまとめて確保するか。1 本の `Vec` だと、伸びるときに新旧の領域が同時に要る。
+const CHUNK: usize = 64;
+
 struct Lattice<'a, D> {
     dict: &'a D,
     input: &'a str,
-    nodes: Vec<Node>,
+    chunks: Vec<Vec<Node>>,
+    /// 要らなくなって使い回せるノード。`next_ending` でつながる。
+    free: u32,
     /// 位置ごとの、そこで終わる最後のノード。
     ending: Vec<u32>,
-    keep_all: bool,
+    open_margin: i32,
 }
 
 impl<'a, D: Dictionary> Lattice<'a, D> {
-    /// `keep_all` が偽なら、終わりの位置と右文脈 ID が同じ語は、最小コストのものだけ残す。
-    /// 最良の経路は変わらず、ノードが減る。
-    fn new(dict: &'a D, input: &'a str, keep_all: bool) -> Self {
+    fn new(dict: &'a D, input: &'a str, open_margin: i32) -> Self {
         let ending = alloc::vec![NONE; input.len() + 1];
-        let mut lattice = Self { dict, input, nodes: Vec::new(), ending, keep_all };
+        let mut lattice = Self { dict, input, chunks: Vec::new(), free: NONE, ending, open_margin };
         for (start, c) in input.char_indices() {
             dict.common_prefixes(&input[start..], &mut |len, w| {
                 lattice.add(start, start + len, w.id, w);
@@ -158,13 +158,37 @@ impl<'a, D: Dictionary> Lattice<'a, D> {
         lattice
     }
 
+    /// 語を加える。終わりの位置と右文脈 ID が同じ語どうしは、この先のコストも同じになる。
+    /// 最小のものより `open_margin` 以上高い語は、最良の経路にも、開くかどうかにも影響しないので捨てる。
     fn add(&mut self, start: usize, end: usize, id: u32, word: Word) {
         let (prev, before) = self.best_ending_at(start, word.left_id);
-        let mut node = Node {
+        let total = before + i32::from(word.cost);
+        let mut newer = NONE;
+        let mut i = self.ending[end];
+        while let Some(old) = self.node(i) {
+            let next = old.next_ending;
+            if old.right_id == word.right_id && total - old.total >= self.open_margin {
+                return;
+            }
+            // `end` から始まる語はまだないので、外しても参照は壊れない
+            if old.right_id == word.right_id && old.total - total >= self.open_margin {
+                match self.node_mut(newer) {
+                    Some(n) => n.next_ending = next,
+                    None => self.ending[end] = next,
+                }
+                let free = self.free;
+                self.node_mut(i).unwrap().next_ending = free;
+                self.free = i;
+            } else {
+                newer = i;
+            }
+            i = next;
+        }
+        let node = Node {
             word: id,
             start: start as u32,
             end: end as u32,
-            total: before + i32::from(word.cost),
+            total,
             prev,
             next_ending: self.ending[end],
             left_id: word.left_id,
@@ -172,55 +196,48 @@ impl<'a, D: Dictionary> Lattice<'a, D> {
             cost: word.cost,
             functional: word.functional,
         };
-        let slot = if self.keep_all { None } else { self.unlink_costlier(end, &node) };
-        match slot {
-            Some(Err(())) => {}
-            // `end` から始まる語はまだないので、置き換えても参照は壊れない
-            Some(Ok(slot)) => {
-                node.next_ending = self.ending[end];
-                self.nodes[slot as usize] = node;
-                self.ending[end] = slot;
-            }
-            None => {
-                self.nodes.push(node);
-                self.ending[end] = self.nodes.len() as u32 - 1;
-            }
-        }
+        self.ending[end] = self.store(node);
     }
 
-    /// `end` で終わる語に `node` と同じ右文脈 ID のものがあるとき、`node` より高ければ一覧から外して
-    /// その番号を返す。`node` 以下なら `Err` で、`node` のほうが要らない。
-    fn unlink_costlier(&mut self, end: usize, node: &Node) -> Option<Result<u32, ()>> {
-        let mut newer = NONE;
-        let mut i = self.ending[end];
-        while let Some(old) = self.nodes.get(i as usize) {
+    fn store(&mut self, node: Node) -> u32 {
+        let slot = self.free;
+        if let Some(old) = self.node_mut(slot) {
             let next = old.next_ending;
-            if old.right_id == node.right_id {
-                if old.total <= node.total {
-                    return Some(Err(()));
-                }
-                match self.nodes.get_mut(newer as usize) {
-                    Some(n) => n.next_ending = next,
-                    None => self.ending[end] = next,
-                }
-                return Some(Ok(i));
-            }
-            (newer, i) = (i, next);
+            *old = node;
+            self.free = next;
+            return slot;
         }
-        None
+        if self.chunks.last().is_none_or(|c| c.len() == CHUNK) {
+            self.chunks.push(Vec::with_capacity(CHUNK));
+        }
+        let last = self.chunks.len() - 1;
+        self.chunks[last].push(node);
+        (last * CHUNK + self.chunks[last].len() - 1) as u32
+    }
+
+    fn node(&self, i: u32) -> Option<&Node> {
+        self.chunks.get(i as usize / CHUNK)?.get(i as usize % CHUNK)
+    }
+
+    fn node_mut(&mut self, i: u32) -> Option<&mut Node> {
+        self.chunks.get_mut(i as usize / CHUNK)?.get_mut(i as usize % CHUNK)
+    }
+
+    /// `at` で終わる語を、新しい順に番号と一緒に返す。
+    fn ending_at(&self, at: usize) -> impl Iterator<Item = (u32, &Node)> {
+        let with_index = |i| self.node(i).map(|n| (i, n));
+        core::iter::successors(with_index(self.ending[at]), move |(_, n)| with_index(n.next_ending))
     }
 
     /// `at` で終わる語のうち、`left_id` の語をつなぐと最も安いもの。
     /// 未知語が全位置を埋めるので、文頭以外では必ず見つかる。
     fn best_ending_at(&self, at: usize, left_id: u16) -> (u32, i32) {
         let mut best = (NONE, i32::MAX);
-        let mut i = self.ending[at];
-        while let Some(node) = self.nodes.get(i as usize) {
+        for (i, node) in self.ending_at(at) {
             let cost = node.total + i32::from(self.dict.connection_cost(node.right_id, left_id));
             if cost <= best.1 {
                 best = (i, cost);
             }
-            i = node.next_ending;
         }
         if best.0 == NONE {
             best.1 = self.dict.connection_cost(D::BOUNDARY_ID, left_id).into();
@@ -228,20 +245,22 @@ impl<'a, D: Dictionary> Lattice<'a, D> {
         best
     }
 
-    fn best_path(&self, open_margin: i32) -> Vec<PathWord<'a>> {
+    fn best_path(&self) -> Vec<PathWord<'a>> {
         let (mut at, best) = self.best_ending_at(self.input.len(), D::BOUNDARY_ID);
-        let through = if open_margin > 0 { self.totals_through() } else { Vec::new() };
+        let through = if self.open_margin > 0 { self.totals_through() } else { Vec::new() };
         let mut path = Vec::new();
-        while let Some(node) = self.nodes.get(at as usize) {
+        while let Some(node) = self.node(at) {
             let reading = self.reading(node);
             let surface = self.surface(node);
             let doubtful = surface != reading
-                && through.iter().zip(&self.nodes).any(|(&total, other)| {
-                    total - best < open_margin
-                        && other.start < node.end
-                        && node.start < other.end
-                        && !self.same_text(node, &surface, other)
-                });
+                && !through.is_empty()
+                && (node.start as usize + 1..self.ending.len())
+                    .flat_map(|end| self.ending_at(end))
+                    .any(|(i, other)| {
+                        other.start < node.end
+                            && through[i as usize].saturating_sub(best) < self.open_margin
+                            && !self.same_text(node, &surface, other)
+                    });
             path.push(PathWord {
                 start: node.start as usize,
                 reading,
@@ -258,20 +277,29 @@ impl<'a, D: Dictionary> Lattice<'a, D> {
 
     /// 語ごとの、その語を通る経路の最小コスト。
     fn totals_through(&self) -> Vec<i32> {
-        // 後ろから順に、その語の後ろから文末までの最小コストを求める
-        let mut after = alloc::vec![0; self.nodes.len()];
-        for (i, node) in self.nodes.iter().enumerate().rev() {
-            let link = |left_id| i32::from(self.dict.connection_cost(node.right_id, left_id));
-            let from = self.nodes.partition_point(|n| n.start < node.end);
-            after[i] = self.nodes[from..]
-                .iter()
-                .zip(&after[from..])
-                .take_while(|(next, _)| next.start == node.end)
-                .map(|(next, after)| link(next.left_id) + i32::from(next.cost) + after)
-                .min()
-                .unwrap_or_else(|| link(D::BOUNDARY_ID));
+        let len = self.chunks.iter().map(Vec::len).sum();
+        let link = |a: &Node, left_id| i32::from(self.dict.connection_cost(a.right_id, left_id));
+        // 後ろから順に、その語の後ろから文末までの最小コストを求め、前からのコストを足す
+        let mut through = alloc::vec![i32::MAX; len];
+        for end in (1..self.ending.len()).rev() {
+            for (i, node) in self.ending_at(end) {
+                let after = &mut through[i as usize];
+                if end == self.input.len() {
+                    *after = link(node, D::BOUNDARY_ID);
+                }
+                if *after == i32::MAX {
+                    // 続く語がすべて捨てられた。この語を通る経路は `open_margin` 以上高い
+                    continue;
+                }
+                let from_here = i32::from(node.cost) + *after;
+                *after += node.total;
+                for (j, prev) in self.ending_at(node.start as usize) {
+                    let after = &mut through[j as usize];
+                    *after = (*after).min(link(prev, node.left_id) + from_here);
+                }
+            }
         }
-        after.iter().zip(&self.nodes).map(|(after, node)| after + node.total).collect()
+        through
     }
 
     /// 区切りが違うだけで、同じ表記になる語どうしか。
