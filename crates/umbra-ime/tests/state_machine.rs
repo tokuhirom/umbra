@@ -132,6 +132,39 @@ fn unknown_words_stay_in_one_segment() {
     assert_eq!(ime.segments()[0].candidates, ["ぴこせるぷ", "ピコセルプ"]);
 }
 
+#[test]
+fn katakana_key_converts_the_whole_reading() {
+    let mut ime = typed("pasokon");
+    let mut forms = Vec::new();
+    for _ in 0..3 {
+        ime.handle(Action::Kana);
+        forms.push(surfaces(&ime).concat());
+    }
+    assert_eq!(forms, ["パソコン", "ぱそこん", "パソコン"]);
+    ime.handle(Action::Cancel);
+    assert_eq!((ime.state(), ime.preedit().as_str()), (State::Preedit, "ぱそこん"));
+}
+
+#[test]
+fn katakana_key_keeps_particles_in_a_segment() {
+    let mut ime = converted("watashinonamae");
+    let mut forms = Vec::new();
+    for _ in 0..4 {
+        ime.handle(Action::Kana);
+        forms.push(surfaces(&ime).join(" "));
+    }
+    assert_eq!(forms, ["ワタシの 名前", "ワタシノ 名前", "わたしの 名前", "ワタシの 名前"]);
+}
+
+#[test]
+fn katakana_key_never_loses_a_long_reading() {
+    let mut ime = typed(&"kyouha".repeat(15));
+    ime.handle(Action::Kana);
+    let expected = "キョウハ".repeat(MAX_CONVERT_CHARS / 4);
+    assert_eq!(ime.handle(Action::Commit).commit, Some(expected));
+    assert_eq!(ime.preedit(), "きょうは".repeat(15 - MAX_CONVERT_CHARS / 4));
+}
+
 /// 「きょうは」15 回、60 文字。
 fn converted_long() -> TestIme {
     let ime = converted(&"kyouha".repeat(15));

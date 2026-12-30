@@ -355,6 +355,13 @@ pub(crate) fn to_katakana(c: char) -> char {
     }
 }
 
+pub(crate) fn to_hiragana(c: char) -> char {
+    match c {
+        'ァ'..='ヶ' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
+        _ => c,
+    }
+}
+
 impl<S: WordStore> Dictionary for ImageDictionary<'_, S> {
     fn common_prefixes(&self, input: &str, found: &mut dyn FnMut(usize, Word)) {
         let mut node = 0;

@@ -115,6 +115,7 @@ impl InputCallback for Keys {
             K::F1 => Key::F(1),
             K::F2 => Key::F(2),
             K::F3 => Key::F(3),
+            K::F4 => Key::F(4),
             _ => return,
         };
         let shift = queue.shift.any();

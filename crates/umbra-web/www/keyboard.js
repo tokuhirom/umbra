@@ -2,7 +2,7 @@
 
 /** [キー, Shift を押したときのキー, 表示, 補足, 幅 (キー 1 個が 4)]。省いたものはキーから決める。 */
 const ROWS = [
-  [["ArrowUp", , "↑", , 12], ["F1", , , "あ/A", 5.6], ["F2", , , "方式", 5.6], ["F3", , , "辞書", 5.6], ["F4", , , , 5.6], ["F5", , , , 5.6]],
+  [["ArrowUp", , "↑", , 12], ["F1", , , "あ/A", 5.6], ["F2", , , "方式", 5.6], ["F3", , , "辞書", 5.6], ["F4", , , "カナ", 5.6], ["F5", , , , 5.6]],
   [["ArrowLeft", , "←", , 6], ["ArrowRight", , "→", , 6], ["Escape", , "Esc", , 5.6], ["Tab", "Home", , "Home", 5.6], ["CapsLock", , "Caps", , 5.6], ["Delete", "End", "Del", "End", 5.6], ["Backspace", , "⌫", , 5.6]],
   [["ArrowDown", , "↓", , 12], ["`", "~"], ["/", "?"], ["\\", "|"], ["-", "_"], ["=", "+"], ["[", "{"], ["]", "}"]],
   [["1", "!"], ["2", "@"], ["3", "#"], ["4", "$"], ["5", "%"], ["6", "^"], ["7", "&"], ["8", "*"], ["9", "("], ["0", ")"]],
@@ -11,7 +11,7 @@ const ROWS = [
   [...letters("zxcvbnm"), [",", "<"], [".", ">"]],
   [["Shift", , , , 6.8], ["Control", , "Ctrl"], ["Alt"], [" ", , "␣", , 10.4], [";", ":"], ["'", '"'], ["Shift", , , , 6.8]],
 ];
-const UNUSED = new Set(["F4", "F5", "Alt"]);
+const UNUSED = new Set(["F5", "Alt"]);
 const REPEATS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Backspace", "Delete"]);
 const REPEAT_DELAY = 400;
 const REPEAT_INTERVAL = 60;

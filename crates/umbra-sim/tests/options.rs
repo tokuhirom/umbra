@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use umbra_ime::Converter;
+use umbra_ime::{Converter, Personal};
 use umbra_sim::{Converters, Method, Options};
 
 #[test]
@@ -18,7 +18,7 @@ fn parses_methods() {
 }
 
 fn convert(converters: &Converters, reading: &str) -> String {
-    converters.build().convert(reading).iter().map(|s| s.surface()).collect()
+    converters.build().convert(reading, &Personal::default()).iter().map(|s| s.surface()).collect()
 }
 
 #[test]

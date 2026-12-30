@@ -48,7 +48,7 @@ fn types_converts_and_commits_a_sentence() {
     }
     assert_eq!(app.ime().state(), State::Converting);
     assert_eq!(dock(&app, 0), "私の なまえは 中野です");
-    assert_eq!(dock(&app, 1), "私の わたしの ワタシノ");
+    assert_eq!(dock(&app, 1), "私の わたしの ワタシの ワタシノ");
 
     // 確定で本文 1 行ぶんとドック、ステータスの未保存マークが変わる
     let dirty = press(&mut app, "<enter>");
@@ -60,6 +60,15 @@ fn types_converts_and_commits_a_sentence() {
     assert_eq!(body, [Rect { x: 0, y: EDITOR_TOP, width: 168, height: 16 }]);
     assert!(status(&app).starts_with("test.md*"));
     assert_eq!((dock(&app, 0), dock(&app, 1)), (String::new(), String::new()));
+}
+
+#[test]
+fn f4_switches_to_katakana() {
+    let mut app = app("");
+    press(&mut app, "<f4>watashi<f4>no<space><enter>");
+    assert_eq!(app.editor().text(), "ワタシの");
+    press(&mut app, "amehenkan<space><right><f4><enter>");
+    assert_eq!(app.editor().text(), "ワタシの雨ヘンカン");
 }
 
 #[test]

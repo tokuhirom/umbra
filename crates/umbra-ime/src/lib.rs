@@ -12,9 +12,11 @@ mod engine;
 pub mod image;
 mod longest;
 pub mod mock;
+mod personal;
 mod romaji;
 
 pub use convert::{Converter, LatticeConverter, Segment};
 pub use dict::{Dictionary, Word};
 pub use engine::{Action, Ime, MAX_CONVERT_CHARS, Mode, Response, State};
 pub use longest::LongestMatchConverter;
+pub use personal::{LEARNED_LIMIT, Personal, WORDS_LIMIT};

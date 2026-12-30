@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use crate::convert::{Converter, Segment, build_segment};
 use crate::dict::Dictionary;
+use crate::personal::{Overlay, Personal, word_in};
 
 /// これより連接コストが高い組は、つながらないとみなす。
 const CONNECTABLE: i16 = 4500;
@@ -29,32 +30,40 @@ impl<D: Dictionary> LongestMatchConverter<D> {
 }
 
 impl<D: Dictionary> Converter for LongestMatchConverter<D> {
-    fn convert(&self, reading: &str) -> Vec<Segment> {
-        let mut search = Search {
-            dict: &self.dict,
-            input: reading,
-            heads: BTreeMap::new(),
-            memo: BTreeMap::new(),
-        };
+    fn convert(&self, reading: &str, personal: &Personal) -> Vec<Segment> {
+        let dict = Overlay { dict: &self.dict, personal };
+        let mut search =
+            Search { dict: &dict, input: reading, heads: BTreeMap::new(), memo: BTreeMap::new() };
         let (mut at, mut right_id) = (0, D::BOUNDARY_ID);
         let mut segments = Vec::new();
         while let Some(first) = search.best(self.segments, at, right_id).first {
             let first = search.heads[&at][first].clone();
-            segments.push(build_segment(&self.dict, &reading[at..first.end], [first.surface]));
+            let stem = first.stem_end - at;
+            segments.push(build_segment(&dict, &reading[at..first.end], stem, [first.surface]));
             (at, right_id) = (first.end, first.right_id);
         }
         segments
     }
 
-    fn convert_as_one(&self, reading: &str) -> Segment {
-        let best = self.convert(reading).iter().map(Segment::surface).collect();
-        build_segment(&self.dict, reading, [best])
+    fn convert_as_one(&self, reading: &str, personal: &Personal) -> Segment {
+        let segments = self.convert(reading, personal);
+        let best = segments.iter().map(Segment::surface).collect();
+        let suffix = segments.last().map_or(0, |s| s.reading.len() - s.stem);
+        let dict = Overlay { dict: &self.dict, personal };
+        build_segment(&dict, reading, reading.len() - suffix, [best])
+    }
+
+    fn word_in(&self, segment: &Segment, personal: &Personal) -> Option<(String, String)> {
+        let dict = Overlay { dict: &self.dict, personal };
+        word_in(&dict, segment)
     }
 }
 
 /// 自立語 1 つと、それに続く付属語の並び。
 #[derive(Debug, Clone)]
 struct Bunsetsu {
+    /// 自立語の終わり。
+    stem_end: usize,
     end: usize,
     left_id: u16,
     right_id: u16,
@@ -136,7 +145,8 @@ impl<D: Dictionary> Search<'_, D> {
             let mut surface = String::new();
             dict.push_surface(w.id, &input[start..end], &mut surface);
             let cost = self.cost(w.cost, w.left_id);
-            let new = Bunsetsu { end, left_id: w.left_id, right_id: w.right_id, surface, cost };
+            let (left_id, right_id) = (w.left_id, w.right_id);
+            let new = Bunsetsu { stem_end: end, end, left_id, right_id, surface, cost };
             if w.functional { functional.push(new) } else { add(&mut list, new) }
         });
         // 付属語から始まるのは、自立語が 1 つも見つからないときだけ
@@ -146,6 +156,7 @@ impl<D: Dictionary> Search<'_, D> {
         if list.is_empty() {
             let (id, cost) = dict.unknown();
             list.extend(input[start..].chars().next().map(|c| Bunsetsu {
+                stem_end: start + c.len_utf8(),
                 end: start + c.len_utf8(),
                 left_id: id,
                 right_id: id,
@@ -167,7 +178,9 @@ impl<D: Dictionary> Search<'_, D> {
                         dict.push_surface(w.id, &input[at..end], &mut surface);
                         let cost = b.cost + self.cost(w.cost, w.left_id);
                         let (left_id, right_id) = (b.left_id, w.right_id);
-                        add(&mut list, Bunsetsu { end, left_id, right_id, surface, cost });
+                        let stem_end = b.stem_end;
+                        let new = Bunsetsu { stem_end, end, left_id, right_id, surface, cost };
+                        add(&mut list, new);
                     }
                 }
             });

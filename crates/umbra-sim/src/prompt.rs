@@ -11,6 +11,12 @@ pub enum PromptKind {
     NewFile {
         dir: String,
     },
+    /// ユーザー辞書に登録する語の表記。
+    Word,
+    /// 続けて打つ、その語の読み。
+    WordReading {
+        surface: String,
+    },
 }
 
 impl Prompt {
@@ -24,6 +30,8 @@ impl PromptKind {
         match self {
             Self::Find => "検索: ",
             Self::NewFile { .. } => "新規: ",
+            Self::Word => "単語: ",
+            Self::WordReading { .. } => "読み: ",
         }
     }
 }

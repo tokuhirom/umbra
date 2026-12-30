@@ -7,7 +7,7 @@ use umbra_dictgen::image::build;
 use umbra_dictgen::select::{composable, rank};
 use umbra_dictgen::source::{Entry, Matrix, Source};
 use umbra_ime::image::{BLOCK_LEN, BlockCache, BlockReader, ImageDictionary, WordStore, index_len};
-use umbra_ime::{Converter, Dictionary, LatticeConverter};
+use umbra_ime::{Converter, Dictionary, LatticeConverter, Personal};
 
 const NOUN: u16 = 1;
 const PARTICLE: u16 = 2;
@@ -103,8 +103,9 @@ fn every_method_converts_with_the_image() {
 fn doubtful_words_stay_in_kana_and_offer_the_kanji_next() {
     let bytes = image(&source());
     let image = ImageDictionary::from_bytes(&bytes).unwrap();
-    let segments =
-        LatticeConverter::new(image).with_open_margin(500).convert("わたしはこーひーをのむ");
+    let segments = LatticeConverter::new(image)
+        .with_open_margin(500)
+        .convert("わたしはこーひーをのむ", &Personal::default());
     let surfaces: Vec<&str> = segments.iter().map(|s| s.surface()).collect();
     // 「飲む」と「呑む」はコストの差が小さい
     assert_eq!(surfaces, ["私は", "コーヒーを", "のむ"]);

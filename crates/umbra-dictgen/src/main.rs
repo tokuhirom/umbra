@@ -3,20 +3,23 @@ use std::process::ExitCode;
 use std::{env, fs, io};
 
 use umbra_dictgen::classes::{Classes, cluster};
-use umbra_dictgen::eval::{CountingStore, Method, evaluate, load_cases, parallel};
+use umbra_dictgen::eval::{CountingStore, Method, Miss, evaluate, load_cases, parallel};
 use umbra_dictgen::image::build;
+use umbra_dictgen::learn::replay;
 use umbra_dictgen::select::{composable, rank};
 use umbra_dictgen::source::Source;
-use umbra_ime::Dictionary;
 use umbra_ime::image::{ImageDictionary, Section, index_len};
+use umbra_ime::{Dictionary, Personal};
 
 const USAGE: &str = "\
 使い方:
   umbra-dictgen build <Mozc の dictionary_oss> <出力先> <上限バイト数:組の数>...
   umbra-dictgen eval <辞書> <方式> <評価 TSV>...
+  umbra-dictgen learn <辞書> <方式> <評価 TSV> [ユーザー辞書]
 
 build は条件ごとに <出力先>/<上限バイト数>-<組の数>.umd を作る。
 eval の <辞書> に Mozc の dictionary_oss を渡すと、縮める前の質を測る。
+learn は、評価文を順に直しながら書いたときの、学習の有無による違いを測る。
 方式:
   lattice    最小コスト法
   open<差>   最小コスト法。次点とのコスト差がこれより小さい語はひらがなに開く
@@ -34,6 +37,10 @@ fn main() -> ExitCode {
         ["eval", dict, method, ref files @ ..] if !files.is_empty() => {
             let Some(method) = parse_method(method) else { return usage() };
             eval(Path::new(dict), method, files)
+        }
+        ["learn", dict, method, file, ref words @ ..] if words.len() <= 1 => {
+            let Some(method) = parse_method(method) else { return usage() };
+            learn(Path::new(dict), method, file, words.first().copied())
         }
         _ => return usage(),
     };
@@ -125,6 +132,60 @@ fn eval(dict: &Path, method: Method, files: &[&str]) -> io::Result<()> {
         .and_then(|(index, words)| ImageDictionary::new(index, CountingStore(words)))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "辞書の形式が違う"))?;
     report(&image, method, files)
+}
+
+/// 学習なしとありの集計を標準エラー出力に、結果が変わった件を標準出力に書く。
+fn learn(dict: &Path, method: Method, file: &str, words: Option<&str>) -> io::Result<()> {
+    let bytes = fs::read(dict)?;
+    let image = ImageDictionary::from_bytes(&bytes)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "辞書の形式が違う"))?;
+    let converter = method.with(image);
+    let cases = load_cases(Path::new(file))?;
+    let mut personal = Personal::default();
+    let before = replay(&converter, &cases, &mut personal, false);
+    if let Some(words) = words {
+        for line in fs::read_to_string(words)?.lines() {
+            personal.load_word(line);
+        }
+    }
+    let after = replay(&converter, &cases, &mut personal, true);
+
+    eprintln!(
+        "学習\t件数\t完全一致\tかなの違い\tかなのまま\t余計な漢字\t別の漢字\t直した文節\t直せない件"
+    );
+    for (name, outcomes) in [("なし", &before), ("あり", &after)] {
+        let percent = |miss| {
+            let count = outcomes.iter().filter(|o| o.miss == miss).count();
+            format!("{:.1}", 100.0 * count as f64 / outcomes.len().max(1) as f64)
+        };
+        let rates =
+            [None, Some(Miss::Kana), Some(Miss::Left), Some(Miss::Extra), Some(Miss::Wrong)];
+        let fixes: usize = outcomes.iter().filter_map(|o| o.fixes).sum();
+        let given_up = outcomes.iter().filter(|o| o.fixes.is_none()).count();
+        let rates = rates.map(percent).join("\t");
+        eprintln!("{name}\t{}\t{rates}\t{fixes}\t{given_up}", outcomes.len());
+    }
+    let changes = |from: fn(Option<Miss>) -> bool, to: fn(Option<Miss>) -> bool| {
+        before.iter().zip(&after).filter(|(b, a)| from(b.miss) && to(a.miss)).count()
+    };
+    let wrong = |miss| miss == Some(Miss::Wrong);
+    let not_wrong = |miss| miss != Some(Miss::Wrong);
+    eprintln!(
+        "正しくなった {}、正しくなくなった {}、別の漢字でなくなった {}、別の漢字になった {}",
+        changes(|m| m.is_some(), |m| m.is_none()),
+        changes(|m| m.is_none(), |m| m.is_some()),
+        changes(wrong, not_wrong),
+        changes(not_wrong, wrong),
+    );
+    let learned = personal.learned();
+    eprintln!("覚えた語 {}、{} バイト", learned.lines().count(), learned.len());
+
+    let grade = |miss: Option<Miss>| miss.map_or("Exact".into(), |m| format!("{m:?}"));
+    for (b, a) in before.iter().zip(&after).filter(|(b, a)| b.output != a.output) {
+        let expected = b.case.expected.join("\t");
+        println!("{}\t{}\t{}\t{}\t{expected}", b.output, grade(b.miss), a.output, grade(a.miss));
+    }
+    Ok(())
 }
 
 /// 集計を標準エラー出力に、1 件ごとの「読み、変換結果、違いの種類、正解」を標準出力に書く。

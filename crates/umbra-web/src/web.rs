@@ -130,6 +130,7 @@ fn parse_key(name: &str) -> Option<Key> {
         "Home" => Key::Home,
         "End" => Key::End,
         "F1" => Key::F(1),
+        "F4" => Key::F(4),
         _ => return None,
     })
 }

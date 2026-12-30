@@ -15,7 +15,7 @@ const DICTS = [
   { file: "10000000-1024.umd", label: "10MB" },
 ];
 const KEYS = new Set([
-  "Enter", "Escape", "Tab", "Backspace", "Delete", "Home", "End", "F1", "F2", "F3",
+  "Enter", "Escape", "Tab", "Backspace", "Delete", "Home", "End", "F1", "F2", "F3", "F4",
   "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
 ]);
 
