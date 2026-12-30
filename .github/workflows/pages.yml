@@ -16,11 +16,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # このリポジトリは SHA-256 形式なので v6.0.3 以降が必要
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
       - run: rustup default stable
       - run: tools/build-web.sh target/web
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: target/web
 
@@ -35,4 +35,4 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - id: deploy
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
