@@ -15,6 +15,8 @@ mod ble;
 mod board;
 #[cfg(feature = "sd")]
 mod card;
+#[cfg(feature = "ble")]
+mod sync;
 
 use embassy_executor::Spawner;
 use embedded_alloc::LlffHeap;
