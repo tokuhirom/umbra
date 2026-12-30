@@ -24,6 +24,13 @@ pub enum Effect {
         dir: String,
         name: String,
     },
+    /// ユーザー辞書に登録する。
+    AddWord {
+        reading: String,
+        surface: String,
+    },
+    /// ユーザー辞書を本文と同じように開く。
+    OpenWords,
 }
 
 /// 検索で見つけた場所を順に見ている状態。
@@ -77,6 +84,10 @@ impl<C: Converter> App<C> {
 
     pub fn ime(&self) -> &Ime<C> {
         &self.ime
+    }
+
+    pub fn ime_mut(&mut self) -> &mut Ime<C> {
+        &mut self.ime
     }
 
     /// 変換方式や辞書を取り替える。変換中なら同じ読みを変換し直す。
@@ -145,6 +156,8 @@ impl<C: Converter> App<C> {
         }
         let before = self.ime.state();
         let action = self.keymap.action(event, before);
+        let spelling = self.prompt.as_ref().is_some_and(|p| p.kind == PromptKind::Word);
+        self.ime.set_learning(!spelling);
         let response = action.map(|a| self.ime.handle(a));
         if self.ime.state() != State::Converting {
             self.keymap = Keymap::default();
@@ -209,6 +222,22 @@ impl<C: Converter> App<C> {
                 // 作れなければ打ち直せるように、開いたままにする
                 PromptKind::NewFile { dir } => {
                     return Some(Effect::Create { dir: dir.clone(), name: prompt.text.clone() });
+                }
+                PromptKind::Word if prompt.text.is_empty() => {
+                    self.prompt = None;
+                    return Some(Effect::OpenWords);
+                }
+                PromptKind::Word => {
+                    let surface = std::mem::take(&mut prompt.text);
+                    prompt.kind = PromptKind::WordReading { surface };
+                }
+                PromptKind::WordReading { .. } if !is_reading(&prompt.text) => {
+                    self.notify("読みをひらがなで打ってください");
+                }
+                PromptKind::WordReading { surface } => {
+                    let (reading, surface) = (prompt.text.clone(), surface.clone());
+                    self.prompt = None;
+                    return Some(Effect::AddWord { reading, surface });
                 }
             },
             _ => {}
@@ -281,6 +310,7 @@ impl<C: Converter> App<C> {
                 let dir = parent(&self.path).into();
                 self.prompt = Some(Prompt::new(PromptKind::NewFile { dir }));
             }
+            Key::Char('w') => self.prompt = Some(Prompt::new(PromptKind::Word)),
             Key::Char('y') => return Some(Effect::Sync),
             Key::Char('q') if unsaved_warning => return Some(Effect::QuitWithoutSaving),
             Key::Char('q') => return Some(Effect::Quit),
@@ -346,7 +376,7 @@ impl<C: Converter> App<C> {
             grid.put_str(0, 0, "保存できません。終わると文章が消えます", Style::Normal);
             grid.put_str(1, 0, "q:捨てて終了 s:保存 Esc:戻る", Style::Normal);
         } else if self.command_bar {
-            grid.put_str(0, 0, "s:保存 o:ファイル n:新規 f:検索 y:同期", Style::Normal);
+            grid.put_str(0, 0, "s:保存 o:ファイル n:新規 f:検索 w:単語", Style::Normal);
             grid.put_str(1, 0, "u:元に戻す r:やり直す q:終了 Esc:戻る", Style::Normal);
         } else if let Some(notice) = &self.notice {
             grid.put_str(0, 0, notice, Style::Normal);
@@ -364,7 +394,15 @@ impl<C: Converter> App<C> {
             grid.put_str(0, 0, &line, Style::Normal);
             grid.put_str(1, 0, "↓:次 ↑:前 Enter:ここで編集 Esc:戻る", Style::Normal);
         } else if let (Some(prompt), State::Idle) = (&self.prompt, self.ime.state()) {
-            if let PromptKind::NewFile { dir } = &prompt.kind {
+            if prompt.kind == PromptKind::Word {
+                let hint =
+                    if prompt.text.is_empty() { "登録した語を開く" } else { "読みへ" };
+                grid.put_str(0, 0, "登録する語を打ってください", Style::Normal);
+                grid.put_str(1, 0, &format!("Enter:{hint} Esc:やめる"), Style::Normal);
+            } else if let PromptKind::WordReading { surface } = &prompt.kind {
+                grid.put_str(0, 0, head(surface, COLS), Style::Normal);
+                grid.put_str(1, 0, "Enter:登録 Esc:やめる", Style::Normal);
+            } else if let PromptKind::NewFile { dir } = &prompt.kind {
                 grid.put_str(0, 0, "Enter:作る Esc:やめる", Style::Normal);
                 let place = if dir.is_empty() { "" } else { " フォルダ: " };
                 let hint = if prompt.text.is_empty() { "空なら「無題」" } else { "" };
@@ -406,6 +444,10 @@ fn draw_strip<const ROWS: usize>(
             break;
         }
     }
+}
+
+fn is_reading(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヶ' | 'ー'))
 }
 
 /// `cols` に収まる先頭の部分。

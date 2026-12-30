@@ -53,11 +53,12 @@ fn distant_words_need_repeated_corrections_but_are_offered_next() {
 fn accepting_the_first_result_is_not_worth_saving() {
     let mut ime = ime();
     write(&mut ime, "amehenkan", &[]);
-    assert!(!ime.personal_mut().take_changed());
+    assert!(!ime.personal().is_changed());
     write(&mut ime, "kaku", &[Action::Convert]);
-    assert!(ime.personal_mut().take_changed());
+    assert!(ime.personal().is_changed());
+    ime.personal_mut().mark_saved();
     write(&mut ime, "kaku", &[]);
-    assert!(!ime.personal_mut().take_changed());
+    assert!(!ime.personal().is_changed());
 }
 
 #[test]
@@ -85,7 +86,7 @@ fn user_words_are_converted_with_any_method() {
     ] {
         let mut ime = Ime::new(converter);
         let words = "\u{feff}# 登場人物\nアカツキ\t暁美\t人名\t主人公\r\nこわれた行\n\t\n";
-        assert_eq!(ime.personal_mut().load_words(words), 0);
+        assert!(words.lines().all(|line| ime.personal_mut().load_word(line)));
         assert_eq!(write(&mut ime, "akatsukihakakimasu", &[]), "暁美は書きます");
         assert_eq!(ime.personal().learned(), "");
     }
@@ -99,11 +100,15 @@ fn learned_words_survive_saving_and_loading() {
     let saved = before.personal().learned().to_string();
     let mut after = ime();
     // 手で書き換えたり、途中で切れたりしていてもよい
-    after.personal_mut().load_learned(&(saved.clone() + "\nかな\n\t\t\n"));
+    for line in (saved.clone() + "\nかな\n\t\t\n").lines() {
+        after.personal_mut().load_learned(line);
+    }
     assert_eq!(after.personal().learned(), saved);
     assert_eq!(write(&mut after, "kaku", &[]), "描く");
-    after.personal_mut().load_learned("かく\t描く\t99999\nきょう\t京\t-1");
-    assert_eq!(after.personal().learned(), "かく\t描く\t1\nきょう\t京\t1\n");
+    let mut odd = ime();
+    odd.personal_mut().load_learned("かく\t描く\t99999");
+    odd.personal_mut().load_learned("きょう\t京\t-1");
+    assert_eq!(odd.personal().learned(), "かく\t描く\t1\nきょう\t京\t1\n");
 }
 
 #[test]
@@ -113,12 +118,12 @@ fn sizes_are_limited_and_the_oldest_learned_word_goes_first() {
         format!("よみ{}\t表記{i}\n", "あいうえお".repeat(i / 100 + 1) + &"か".repeat(i % 100))
     };
     let all: String = (0..400).map(line).collect();
-    ime.personal_mut().load_learned(&all);
+    all.lines().for_each(|line| ime.personal_mut().load_learned(line));
     let learned = ime.personal().learned();
     assert!(learned.len() <= LEARNED_LIMIT);
     assert!(!learned.contains("表記0\t") && learned.contains("表記399\t"));
 
-    let skipped = ime.personal_mut().load_words(&all);
+    let skipped = all.lines().filter(|line| !ime.personal_mut().load_word(line)).count();
     assert!(skipped > 0 && skipped < 400);
     assert!(!ime.personal_mut().add_word(&"あ".repeat(WORDS_LIMIT), "亜"));
 }

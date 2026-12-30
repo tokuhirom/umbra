@@ -1,10 +1,14 @@
 use std::time::Duration;
 
-use umbra_files::{CreateError, NameError, OpenError, Shelf};
+use umbra_files::{CreateError, NameError, OpenError, Shelf, append_line, read_lines};
 use umbra_hal::{KeyEvent, Storage};
 use umbra_ime::Converter;
 
 use crate::{App, Effect};
+
+/// 変換の学習とユーザー辞書 (ADR 0017)。どちらもタブ区切りのテキスト。
+const LEARNED_PATH: &str = ".umbra/learned.tsv";
+const WORDS_PATH: &str = ".umbra/words.tsv";
 
 /// 書き換えてから自動で保存するまでの時間。電源が切れたときに失う長さの上限になる。
 pub const AUTOSAVE_AFTER: Duration = Duration::from_secs(5);
@@ -17,6 +21,8 @@ pub struct Desk<C, S> {
     shelf: Shelf<S>,
     /// 保存していない変更に気付いた時刻。
     modified_at: Option<Duration>,
+    /// 学習を保存するか。ファイルを 1 つだけ開いたときは、そのフォルダに余計なものを作らない。
+    keep_learned: bool,
 }
 
 impl<C: Converter, S: Storage> Desk<C, S> {
@@ -25,6 +31,7 @@ impl<C: Converter, S: Storage> Desk<C, S> {
         let mut shelf = Shelf::new(storage);
         let document = shelf.resume();
         let mut desk = Self::with_shelf(shelf, converter);
+        desk.keep_learned = true;
         if let Some(document) = document {
             desk.app.open(document);
         }
@@ -55,7 +62,87 @@ impl<C: Converter, S: Storage> Desk<C, S> {
     }
 
     fn with_shelf(shelf: Shelf<S>, converter: C) -> Self {
-        Self { app: App::new(shelf.path(), "", converter), shelf, modified_at: None }
+        let app = App::new(shelf.path(), "", converter);
+        let mut desk = Self { app, shelf, modified_at: None, keep_learned: false };
+        desk.load_learned();
+        desk.load_words();
+        desk
+    }
+
+    fn load_learned(&mut self) {
+        let personal = self.app.ime_mut().personal_mut();
+        let read = read_lines(self.shelf.storage(), LEARNED_PATH, &mut |line| {
+            personal.load_learned(line);
+            true
+        });
+        if read.is_err() {
+            // 読めなかったものを、空に近い内容で上書きしない
+            self.keep_learned = false;
+            self.app.notify("変換の学習を読めません");
+        }
+    }
+
+    fn load_words(&mut self) {
+        let personal = self.app.ime_mut().personal_mut();
+        personal.clear_words();
+        let mut full = false;
+        let read = read_lines(self.shelf.storage(), WORDS_PATH, &mut |line| {
+            full = !personal.load_word(line);
+            !full
+        });
+        if read.is_err() {
+            self.app.notify("ユーザー辞書を読めません");
+        } else if full {
+            self.app.notify("ユーザー辞書が大きすぎます。途中まで使います");
+        }
+    }
+
+    /// 失敗したら、次に保存するときにまた試す。
+    fn save_learned(&mut self) {
+        let personal = self.app.ime_mut().personal_mut();
+        if self.keep_learned && personal.is_changed() {
+            let learned = personal.learned().as_bytes();
+            if self.shelf.storage().replace(LEARNED_PATH, &[learned]).is_ok() {
+                personal.mark_saved();
+            }
+        }
+    }
+
+    fn add_word(&mut self, reading: &str, surface: &str) {
+        // 辞書そのものを開いていたら、書きかけを保存してから足し、開き直す
+        let open = self.shelf.path() == WORDS_PATH;
+        if open && !self.save() {
+            return;
+        }
+        let personal = self.app.ime_mut().personal_mut();
+        let message = if personal.has_word(reading, surface) {
+            "登録済みです"
+        } else if !personal.add_word(reading, surface) {
+            "ユーザー辞書がいっぱいです"
+        } else {
+            let line = format!("{reading}\t{surface}");
+            match append_line(self.shelf.storage(), WORDS_PATH, &line) {
+                Ok(()) => "登録しました",
+                Err(_) => "登録しましたが、保存できません",
+            }
+        };
+        if open {
+            self.switch(WORDS_PATH);
+        }
+        self.app.notify(message);
+    }
+
+    fn open_words(&mut self) {
+        // すでにあれば何もしない
+        let made = match self.shelf.storage().stat(WORDS_PATH) {
+            Ok(None) => self.shelf.storage().replace(WORDS_PATH, &[]).is_ok(),
+            other => other.is_ok(),
+        };
+        if made {
+            self.switch(WORDS_PATH);
+        } else {
+            self.app.notify("ユーザー辞書を開けません");
+        }
     }
 
     pub fn storage(&mut self) -> &mut S {
@@ -83,6 +170,8 @@ impl<C: Converter, S: Storage> Desk<C, S> {
             Some(Effect::List(dir)) => self.list(&dir),
             Some(Effect::Open(path)) => self.switch(&path),
             Some(Effect::Create { dir, name }) => self.create(&dir, &name),
+            Some(Effect::AddWord { reading, surface }) => self.add_word(&reading, &surface),
+            Some(Effect::OpenWords) => self.open_words(),
         }
         false
     }
@@ -105,6 +194,7 @@ impl<C: Converter, S: Storage> Desk<C, S> {
 
     /// 書き換えていれば保存する。保存していない変更が残れば偽を返す。
     pub fn save(&mut self) -> bool {
+        self.save_learned();
         if !self.app.editor().is_modified() {
             return true;
         }
@@ -117,6 +207,9 @@ impl<C: Converter, S: Storage> Desk<C, S> {
         self.app.mark_saved(self.shelf.path());
         if !old.is_empty() && old != self.shelf.path() {
             self.app.notify("ほかで変更あり。別の名前で保存しました");
+        }
+        if self.shelf.path() == WORDS_PATH {
+            self.load_words();
         }
         true
     }

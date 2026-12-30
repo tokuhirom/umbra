@@ -122,39 +122,49 @@ pub struct Personal {
 }
 
 impl Personal {
-    /// 学習の内容。保存して [`Personal::load_learned`] に渡せば元に戻る。
+    /// 学習の内容。保存して、1 行ずつ [`Personal::load_learned`] に渡せば元に戻る。
     pub fn learned(&self) -> &str {
         &self.learned.text
     }
 
-    /// 前回呼んでから、保存するほどの変化が学習にあったか。
-    pub fn take_changed(&mut self) -> bool {
-        core::mem::take(&mut self.changed)
+    /// 前回 [`Personal::mark_saved`] を呼んでから、保存するほどの変化が学習にあったか。
+    pub fn is_changed(&self) -> bool {
+        self.changed
     }
 
-    /// 学習を読み込んで置き換える。壊れた行は飛ばす。
-    pub fn load_learned(&mut self, text: &str) {
-        self.learned = WordList::default();
-        for entry in text.lines().filter_map(Entry::parse) {
-            self.put(entry.reading, entry.surface, entry.count);
-        }
+    pub fn mark_saved(&mut self) {
         self.changed = false;
     }
 
-    /// ユーザー辞書を読み込んで置き換え、入りきらなかった語の数を返す。
-    /// 1 行は「読み<TAB>表記」。`#` で始まる行と、ほかの列は読まない。
-    pub fn load_words(&mut self, text: &str) -> usize {
-        self.words = WordList::default();
-        let entries = text.trim_start_matches('\u{feff}').lines().filter_map(Entry::parse);
-        entries.filter(|e| !self.add_word(e.reading, e.surface)).count()
+    /// 保存した学習の 1 行を読み込む。壊れた行は飛ばす。
+    pub fn load_learned(&mut self, line: &str) {
+        if let Some(entry) = Entry::parse(line) {
+            self.put(entry.reading, entry.surface, entry.count);
+        }
     }
 
-    /// ユーザー辞書に語を足す。空きがなければ偽。
-    pub fn add_word(&mut self, reading: &str, surface: &str) -> bool {
+    /// ユーザー辞書の 1 行「読み<TAB>表記」を読み込む。空きがなければ偽。
+    /// `#` で始まる行と、ほかの列は読まない。
+    pub fn load_word(&mut self, line: &str) -> bool {
+        let entry = Entry::parse(line.trim_start_matches('\u{feff}'));
+        entry.is_none_or(|e| self.add_word(e.reading, e.surface))
+    }
+
+    pub fn clear_words(&mut self) {
+        self.words = WordList::default();
+    }
+
+    pub fn has_word(&self, reading: &str, surface: &str) -> bool {
         let reading: String = reading.chars().map(to_hiragana).collect();
-        if self.words.of(&reading).any(|at| self.words.entry(at).surface == surface) {
+        self.words.of(&reading).any(|at| self.words.entry(at).surface == surface)
+    }
+
+    /// ユーザー辞書に語を足す。空きがなければ偽。すでにあれば何もしない。
+    pub fn add_word(&mut self, reading: &str, surface: &str) -> bool {
+        if self.has_word(reading, surface) {
             return true;
         }
+        let reading: String = reading.chars().map(to_hiragana).collect();
         // タブ 2 つ、回数、改行
         if self.words.text.len() + reading.len() + surface.len() + 4 > WORDS_LIMIT {
             return false;

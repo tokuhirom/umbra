@@ -64,6 +64,7 @@ impl Response {
 pub struct Ime<C> {
     converter: C,
     personal: Personal,
+    learning: bool,
     mode: Mode,
     state: State,
     /// 変換中は、前から順に `segments` に対応し、残りは今回の変換に入らなかった読み。
@@ -79,6 +80,7 @@ impl<C: Converter> Ime<C> {
         Self {
             converter,
             personal: Personal::default(),
+            learning: true,
             mode: Mode::Hiragana,
             state: State::Idle,
             reading: String::new(),
@@ -104,6 +106,11 @@ impl<C: Converter> Ime<C> {
 
     pub fn personal_mut(&mut self) -> &mut Personal {
         &mut self.personal
+    }
+
+    /// 確定した文節から学ぶか。単語登録の表記のように、変則的な読みで打つ間は切る。
+    pub fn set_learning(&mut self, learning: bool) {
+        self.learning = learning;
     }
 
     pub fn state(&self) -> State {
@@ -286,7 +293,9 @@ impl<C: Converter> Ime<C> {
                 core::mem::take(&mut self.reading)
             }
             State::Converting => {
-                self.personal.learn(&self.converter, &self.segments);
+                if self.learning {
+                    self.personal.learn(&self.converter, &self.segments);
+                }
                 self.segments.iter().map(Segment::surface).collect()
             }
         };

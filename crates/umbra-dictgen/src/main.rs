@@ -144,7 +144,9 @@ fn learn(dict: &Path, method: Method, file: &str, words: Option<&str>) -> io::Re
     let mut personal = Personal::default();
     let before = replay(&converter, &cases, &mut personal, false);
     if let Some(words) = words {
-        personal.load_words(&fs::read_to_string(words)?);
+        for line in fs::read_to_string(words)?.lines() {
+            personal.load_word(line);
+        }
     }
     let after = replay(&converter, &cases, &mut personal, true);
 
