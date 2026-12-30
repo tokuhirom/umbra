@@ -13,6 +13,7 @@ umbra-app = { path = "crates/umbra-app" }
 umbra-draw = { path = "crates/umbra-draw" }
 umbra-ed = { path = "crates/umbra-ed" }
 umbra-files = { path = "crates/umbra-files" }
+umbra-gate = { path = "crates/umbra-gate" }
 umbra-hal = { path = "crates/umbra-hal" }
 umbra-ime = { path = "crates/umbra-ime" }
 umbra-sim = { path = "crates/umbra-sim" }

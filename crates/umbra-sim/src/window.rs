@@ -14,7 +14,7 @@ use crate::session::Session;
 
 const WIDTH: usize = SCREEN_WIDTH as usize;
 const HEIGHT: usize = SCREEN_HEIGHT as usize;
-const TITLE: &str = "Umbra (電池と同期は仮の値)";
+const TITLE: &str = "Umbra (電池などは仮の値)";
 
 pub fn run(mut session: Session, scale: Scale) -> Result<(), String> {
     let options = WindowOptions { scale, ..WindowOptions::default() };

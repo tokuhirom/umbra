@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use umbra_ed::{Rect, SCREEN_HEIGHT, SCREEN_WIDTH};
 use umbra_hal::{Clock, Key, KeyEvent, Time};
@@ -9,6 +9,7 @@ use umbra_sim::{App, Converters, Desk, FakeBattery, Meters, Status};
 use umbra_sync::SyncState;
 
 use crate::disk::DiskStorage;
+use crate::link::ProcessLink;
 
 pub type SimApp = App<Box<dyn Converter>>;
 
@@ -16,8 +17,11 @@ pub type SimApp = App<Box<dyn Converter>>;
 pub struct Session {
     desk: Desk<Box<dyn Converter>, DiskStorage>,
     converters: Converters,
-    meters: Meters<FakeBattery, PcClock>,
+    meters: Meters<FakeBattery, SimClock>,
     started: Instant,
+    /// 相手とつなぐプログラムを動かすコマンド。
+    link_command: Option<String>,
+    link: Option<ProcessLink>,
 }
 
 impl Session {
@@ -40,8 +44,9 @@ impl Session {
         };
         // 辞書を開くときの読み出しは数えない
         converters.take_reads();
-        let meters = Meters::new(FakeBattery::default(), PcClock::new());
-        Ok(Self { desk, converters, meters, started: Instant::now() })
+        let meters = Meters::new(FakeBattery::default(), SimClock::from_pc());
+        let started = Instant::now();
+        Ok(Self { desk, converters, meters, started, link_command: None, link: None })
     }
 
     pub fn app(&mut self) -> &mut SimApp {
@@ -60,7 +65,48 @@ impl Session {
         false
     }
 
-    /// 電池と同期はつながっていないので、決めた値を出す。
+    /// 同期できるようにする。時計は実機と同じく、相手から時刻を受け取るまで合わない。
+    pub fn enable_sync(&mut self, link_command: String) {
+        self.link_command = Some(link_command);
+        *self.meters.clock_mut() = SimClock::Synced(None);
+        self.desk.enable_sync();
+    }
+
+    pub fn is_syncing(&self) -> bool {
+        self.desk.wants_link()
+    }
+
+    /// つなぐ、送る、切る、のうち、いまできることをする。
+    fn sync(&mut self, now: Duration) {
+        if !self.desk.wants_link() {
+            self.link = None;
+            return;
+        }
+        let result = (|| {
+            let link = match &mut self.link {
+                Some(link) => link,
+                None => {
+                    let command = self.link_command.as_deref().unwrap_or_default();
+                    self.link.insert(ProcessLink::start(command)?)
+                }
+            };
+            if link.is_ready()? {
+                self.desk.pump(now, link);
+            }
+            Ok::<_, std::io::Error>(())
+        })();
+        if result.is_err() {
+            self.desk.link_lost();
+        }
+        if let Some(time) = self.desk.take_time() {
+            *self.meters.clock_mut() = SimClock::Synced(Some((time, SystemTime::now())));
+        }
+        if !self.desk.wants_link() {
+            self.link = None;
+        }
+    }
+
+    /// 電池はつながっていないので、決めた値を出す。同期も、つなぐ手段がなければ決めた値にする。
     pub fn fake(&mut self, battery: FakeBattery, sync: SyncState) {
         self.meters.set_battery(battery);
         // 時計は動かし始めてから出す。キー列を流すだけなら、結果が毎回同じになる
@@ -70,8 +116,12 @@ impl Session {
     /// 打っていない間に呼ぶ。描き直すものがあれば真を返す。
     pub fn tick(&mut self) -> bool {
         let now = self.started.elapsed();
+        let old = (self.desk.app.status(), self.desk.app.notice().map(str::to_owned));
         let saved = self.desk.tick(now);
-        self.meters.update(&mut self.desk.app, now) || saved
+        self.sync(now);
+        self.meters.update(&mut self.desk.app, now);
+        let app = &self.desk.app;
+        saved || app.status() != old.0 || app.notice() != old.1.as_deref()
     }
 
     /// 止められない終わり方をするときに、文章を残す。元のファイルに保存できなければ別の場所に書く。
@@ -101,26 +151,37 @@ impl Session {
     }
 }
 
-/// PC の時計。
-struct PcClock {
-    utc_offset_minutes: i16,
+enum SimClock {
+    /// PC の時計。
+    Pc { utc_offset_minutes: i16 },
+    /// 同期で受け取った時刻と、そのときの PC の時計。
+    Synced(Option<(Time, SystemTime)>),
 }
 
-impl PcClock {
+impl SimClock {
     /// 標準ライブラリでは時差が分からないので、`date` に尋ねる。
-    fn new() -> Self {
+    fn from_pc() -> Self {
         let output = Command::new("date").arg("+%z").output().ok();
         let offset = output.and_then(|o| parse_offset(std::str::from_utf8(&o.stdout).ok()?.trim()));
-        Self { utc_offset_minutes: offset.unwrap_or(0) }
+        Self::Pc { utc_offset_minutes: offset.unwrap_or(0) }
     }
 }
 
-impl Clock for PcClock {
+impl Clock for SimClock {
     type Error = std::time::SystemTimeError;
 
     fn now(&mut self) -> Result<Option<Time>, Self::Error> {
-        let unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        Ok(Some(Time { unix, utc_offset_minutes: self.utc_offset_minutes }))
+        let now = SystemTime::now();
+        Ok(match self {
+            Self::Pc { utc_offset_minutes } => {
+                let unix = now.duration_since(UNIX_EPOCH)?.as_secs();
+                Some(Time { unix, utc_offset_minutes: *utc_offset_minutes })
+            }
+            Self::Synced(None) => None,
+            Self::Synced(Some((time, at))) => {
+                Some(Time { unix: time.unix + now.duration_since(*at)?.as_secs(), ..*time })
+            }
+        })
     }
 }
 

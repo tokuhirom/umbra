@@ -4,9 +4,10 @@ use alloc::string::String;
 use core::time::Duration;
 
 use umbra_files::{CreateError, NameError, OpenError, Shelf, append_line, read_lines};
-use umbra_hal::{KeyEvent, Storage};
-use umbra_ime::Converter;
+use umbra_hal::{BleLink, KeyEvent, Storage, Time};
+use umbra_ime::{Converter, State};
 
+use crate::outgoing::{Outgoing, Tracked};
 use crate::{App, Effect};
 
 /// 変換の学習とユーザー辞書 (ADR 0017)。どちらもタブ区切りのテキスト。
@@ -16,16 +17,19 @@ const WORDS_PATH: &str = ".umbra/words.tsv";
 /// 書き換えてから自動で保存するまでの時間。電源が切れたときに失う長さの上限になる。
 pub const AUTOSAVE_AFTER: Duration = Duration::from_secs(5);
 
-/// アプリに保管フォルダをつなぎ、保存と切り替えを行う。
+/// アプリに保管フォルダをつなぎ、保存と切り替え、同期を行う。
 ///
 /// 書き換えた本文は、保存できるまで手放さない。
 pub struct Desk<C, S> {
     pub app: App<C>,
-    shelf: Shelf<S>,
+    shelf: Shelf<Tracked<S>>,
     /// 保存していない変更に気付いた時刻。
     modified_at: Option<Duration>,
     /// 学習を保存するか。ファイルを 1 つだけ開いたときは、そのフォルダに余計なものを作らない。
     keep_learned: bool,
+    outgoing: Outgoing,
+    /// 相手とつなぐ手段があるか。
+    can_link: bool,
 }
 
 impl<C: Converter, S: Storage> Desk<C, S> {
@@ -55,10 +59,16 @@ impl<C: Converter, S: Storage> Desk<C, S> {
         Self::with_storage(storage, converter, false)
     }
 
-    fn with_storage(storage: S, converter: C, keep_learned: bool) -> Self {
-        let app = App::new("", "", converter);
-        let shelf = Shelf::new(storage);
-        let mut desk = Self { app, shelf, modified_at: None, keep_learned };
+    /// `whole` なら、保管フォルダ全体を扱う。`.umbra/` に学習と未送信の一覧を置く。
+    fn with_storage(storage: S, converter: C, whole: bool) -> Self {
+        let mut desk = Self {
+            app: App::new("", "", converter),
+            shelf: Shelf::new(Tracked::new(storage, whole)),
+            modified_at: None,
+            keep_learned: whole,
+            outgoing: Outgoing::default(),
+            can_link: false,
+        };
         desk.load_learned();
         desk.load_words();
         desk
@@ -141,14 +151,77 @@ impl<C: Converter, S: Storage> Desk<C, S> {
     }
 
     pub fn storage(&mut self) -> &mut S {
-        self.shelf.storage()
+        &mut self.shelf.storage().storage
+    }
+
+    /// 相手とつなぐ手段があると知らせる。以後、同期の操作を受け付け、最上部に状態を出す。
+    ///
+    /// ファイルを 1 つだけ開いているときは、未送信の一覧を作らないので同期できない。
+    pub fn enable_sync(&mut self) {
+        self.can_link = self.shelf.storage().is_enabled();
+        self.show_sync();
+    }
+
+    /// 相手とつないでほしいか。真の間につなぎ、[`Desk::pump`] を呼び続ける。偽になったら切断する。
+    pub fn wants_link(&self) -> bool {
+        self.outgoing.is_active()
+    }
+
+    /// つながっている間、繰り返し呼ぶ。待たずに戻る。`now` は [`Desk::tick`] と同じ。
+    pub fn pump<L: BleLink>(&mut self, now: Duration, link: &mut L) {
+        self.outgoing.pump(now, self.shelf.storage(), link);
+        self.show_sync();
+    }
+
+    /// つながらなかったか、途中で切れた。
+    pub fn link_lost(&mut self) {
+        self.outgoing.lost();
+        self.show_sync();
+    }
+
+    /// 相手から受け取った時刻。1 回だけ返す。すぐに時計を合わせること。
+    pub fn take_time(&mut self) -> Option<Time> {
+        self.outgoing.time.take()
+    }
+
+    fn start_sync(&mut self) {
+        if !self.can_link {
+            self.app.notify("ここでは同期できません");
+        } else if self.wants_link() {
+            self.app.notify("同期しています");
+        } else if self.save() {
+            self.outgoing.start();
+            self.app.notify("スマホを探しています");
+        }
+    }
+
+    fn show_sync(&mut self) {
+        if !self.can_link {
+            return;
+        }
+        let modified = self.app.editor().is_modified();
+        let mut status = self.app.status();
+        status.sync = self.outgoing.state(self.shelf.storage(), modified);
+        self.app.set_status(status);
+        // 変換の候補を隠さないよう、打ち終わるまで待つ
+        if self.app.ime().state() == State::Idle
+            && let Some(report) = self.outgoing.report.take()
+        {
+            self.app.notify(report);
+        }
     }
 
     /// 終了するなら真を返す。
     pub fn handle(&mut self, event: KeyEvent) -> bool {
+        let quit = self.handle_key(event);
+        self.show_sync();
+        quit
+    }
+
+    fn handle_key(&mut self, event: KeyEvent) -> bool {
         match self.app.handle(event) {
             None => {}
-            Some(Effect::Sync) => self.app.notify("同期はまだ使えません"),
+            Some(Effect::Sync) => self.start_sync(),
             Some(Effect::Save) => {
                 if self.save() && self.app.notice().is_none() {
                     self.app.notify("保存しました");
@@ -184,6 +257,7 @@ impl<C: Converter, S: Storage> Desk<C, S> {
         // 失敗しても、また同じだけ待ってから試す
         self.modified_at = None;
         self.save();
+        self.show_sync();
         true
     }
 

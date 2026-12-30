@@ -10,6 +10,7 @@ use umbra_sync::SyncState;
 use crate::session::Session;
 
 mod disk;
+mod link;
 mod session;
 mod terminal;
 mod window;
@@ -30,6 +31,8 @@ const USAGE: &str = "\
   --sd <ミリ秒>      語の並びを SD カードから読むものとし、512 バイトごとに待たせる
   --battery <残量>   最上部に出す仮の電池残量。85 (既定)、85+ (充電中)、none
   --sync <状態>      最上部に出す仮の同期状態。none、pending (既定)、sending、done、failed
+  --link <コマンド>  同期の相手とつなぐプログラム。Esc y で動かす (tools/ble-link を参照)。
+                     --script では、キー列の後に同期が終わるまで待つ
 
 --dict と --method は繰り返し指定でき、動かしながら F3 と F2 で切り替える。
 変換中に切り替えると、同じ読みを変換し直す。
@@ -59,6 +62,7 @@ fn run() -> Result<(), String> {
     let mut options = Options::default();
     let mut battery = FakeBattery::default();
     let mut sync = SyncState::Pending;
+    let mut link = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -86,6 +90,7 @@ fn run() -> Result<(), String> {
                 battery = args.next().as_deref().and_then(FakeBattery::parse).ok_or(USAGE)?;
             }
             "--sync" => sync = args.next().as_deref().and_then(parse_sync).ok_or(USAGE)?,
+            "--link" => link = Some(args.next().ok_or(USAGE)?),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -99,9 +104,13 @@ fn run() -> Result<(), String> {
         bypass_host_ime()?;
     }
     let path = path.unwrap_or_else(|| PathBuf::from("."));
-    let resume = !matches!(mode, Mode::Script(_));
+    // キー列を流すだけなら、結果が前回に左右されないようにする。同期には保管フォルダ全体が要る
+    let resume = !matches!(mode, Mode::Script(_)) || link.is_some();
     let mut session = Session::new(&path, resume, options.load()?)?;
     session.fake(battery, sync);
+    if let Some(command) = link {
+        session.enable_sync(command);
+    }
     match mode {
         Mode::Window => window::run(session, scale),
         Mode::Terminal => terminal::run(session),
@@ -136,6 +145,15 @@ fn run_script(mut session: Session, script: &str) -> Result<(), String> {
             break;
         }
     }
+    let syncing = session.is_syncing();
+    while session.is_syncing() {
+        session.tick();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    session.app().refresh();
     println!("{}", terminal::draw(session.app(), "\n", false));
+    if syncing && session.app().status().sync != SyncState::Done {
+        return Err("同期が終わりませんでした".into());
+    }
     Ok(())
 }

@@ -396,7 +396,7 @@ impl<C: Converter> App<C> {
             grid.put_str(1, 0, "q:捨てて終了 s:保存 Esc:戻る", Style::Normal);
         } else if self.command_bar {
             grid.put_str(0, 0, "s:保存 o:ファイル n:新規 f:検索 w:単語", Style::Normal);
-            grid.put_str(1, 0, "u:元に戻す r:やり直す q:終了 Esc:戻る", Style::Normal);
+            grid.put_str(1, 0, "u:取消 r:やり直す y:同期 q:終了 Esc:戻る", Style::Normal);
         } else if let Some(notice) = &self.notice {
             grid.put_str(0, 0, notice, Style::Normal);
         } else if self.ime.state() == State::Converting {

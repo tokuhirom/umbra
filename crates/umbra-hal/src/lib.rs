@@ -112,6 +112,9 @@ pub trait BleLink {
     /// 1 回の書き込みで送れる最大バイト数 (ATT MTU - 3)。
     fn max_write_len(&self) -> usize;
 
+    /// いま書き込めるか。前の書き込みが詰まっていれば偽。
+    fn can_write(&mut self) -> bool;
+
     fn write(&mut self, data: &[u8]) -> Result<(), Self::Error>;
 
     /// 届いている通知を 1 つ読み、そのバイト数を返す。
