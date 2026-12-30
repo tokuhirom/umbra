@@ -21,6 +21,34 @@ impl GapBuffer {
         Self { data, gap_start: end, gap_end: end }
     }
 
+    /// 全部で `capacity` バイトまで入る場所を取っておく。それまでは確保し直さない。
+    ///
+    /// 確保し直すと、その間だけ新旧 2 つぶんのメモリを使う。
+    pub fn reserve(&mut self, capacity: usize) {
+        if self.data.len() < capacity {
+            self.widen_gap(capacity - self.data.len());
+        }
+    }
+
+    /// 今の内容を捨て、`fill` が書き込んだ `len` バイトに入れ替える。場所は使い回す。
+    ///
+    /// `fill` が失敗したときは空になる。書き込まれたものが UTF-8 でなければ、空にして偽を返す。
+    pub fn load<E>(
+        &mut self,
+        len: usize,
+        fill: impl FnOnce(&mut [u8]) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        self.gap_start = 0;
+        self.gap_end = self.data.len();
+        self.reserve(len);
+        fill(&mut self.data[..len])?;
+        let valid = core::str::from_utf8(&self.data[..len]).is_ok();
+        if valid {
+            self.gap_start = len;
+        }
+        Ok(valid)
+    }
+
     pub fn len(&self) -> usize {
         self.data.len() - (self.gap_end - self.gap_start)
     }
@@ -133,8 +161,12 @@ impl GapBuffer {
 
     /// 空きが `needed` 以上になるようギャップを広げる。
     fn grow(&mut self, needed: usize) {
-        let extra = needed.max(Self::MIN_GAP).max(self.len() / 8);
+        self.widen_gap(needed.max(Self::MIN_GAP).max(self.len() / 8));
+    }
+
+    fn widen_gap(&mut self, extra: usize) {
         let old_len = self.data.len();
+        self.data.reserve_exact(extra);
         self.data.resize(old_len + extra, 0);
         self.data.copy_within(self.gap_end..old_len, self.gap_end + extra);
         self.gap_end += extra;
@@ -187,6 +219,29 @@ mod tests {
         assert_eq!(find(""), []);
         assert_eq!(find("猫とNekoと子猫。"), []);
         assert_eq!(GapBuffer::new("ああああ").matches("ああ").collect::<Vec<_>>(), [0, 6]);
+    }
+
+    #[test]
+    fn loads_into_the_same_place() {
+        let mut b = GapBuffer::new("前の文章");
+        b.reserve(100);
+        b.insert(3, "x");
+        let place = b.data.as_ptr();
+        let fill = |text: &'static [u8]| {
+            move |to: &mut [u8]| {
+                to.copy_from_slice(text);
+                Ok::<_, ()>(())
+            }
+        };
+        assert_eq!(b.load(6, fill("次の".as_bytes())), Ok(true));
+        b.insert(6, &"あ".repeat(31));
+        assert_eq!(text(&b), ["次の", &"あ".repeat(31)].concat());
+        assert_eq!((b.data.as_ptr(), b.data.len()), (place, 100));
+
+        assert_eq!(b.load(2, fill(&[0x82, 0xa0])), Ok(false));
+        assert!(b.is_empty());
+        assert_eq!(b.load(50, |_| Err("読めない")), Err("読めない"));
+        assert!(b.is_empty());
     }
 
     #[test]

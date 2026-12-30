@@ -424,6 +424,16 @@ name = "umbra-hal"
 version = "0.1.0"
 
 [[package]]
+name = "umbra-heap-test"
+version = "0.1.0"
+dependencies = [
+ "umbra-files",
+ "umbra-hal",
+ "umbra-ime",
+ "umbra-sim",
+]
+
+[[package]]
 name = "umbra-ime"
 version = "0.1.0"
 
