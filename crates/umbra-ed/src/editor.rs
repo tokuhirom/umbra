@@ -1,6 +1,7 @@
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use crate::buffer::GapBuffer;
 use crate::layout::{Row, char_cells, wrap_paragraph};
@@ -50,6 +51,8 @@ pub struct Editor {
     modified: bool,
     /// 反転して見せる範囲。カーソルが動くと消える。
     highlight: Option<(usize, usize)>,
+    /// 折り返しを計算したバイト数。
+    wrapped: Cell<usize>,
 }
 
 impl Editor {
@@ -66,7 +69,13 @@ impl Editor {
             coalesce: false,
             modified: false,
             highlight: None,
+            wrapped: Cell::new(0),
         }
+    }
+
+    /// 前回呼んでから折り返しを計算したバイト数。シミュレータが実機での時間を見積もるのに使う。
+    pub fn take_wrapped(&self) -> usize {
+        self.wrapped.take()
     }
 
     /// Undo 履歴に残すテキスト量の上限 (バイト)。超えたら古いものから捨てる。
@@ -289,9 +298,17 @@ impl Editor {
         at
     }
 
+    /// `start` から始まる段落の行。
+    fn wrap(&self, start: usize) -> Vec<Row> {
+        let rows = wrap_paragraph(&self.buffer, start, COLS);
+        let end = rows.last().map_or(start, |r| r.end);
+        self.wrapped.set(self.wrapped.get() + end - start);
+        rows
+    }
+
     /// `pos` を含む段落の行。`pos` がある行の番号も返す。
     fn rows_around(&self, pos: usize) -> (Vec<Row>, usize) {
-        let rows = wrap_paragraph(&self.buffer, self.paragraph_start(pos), COLS);
+        let rows = self.wrap(self.paragraph_start(pos));
         let index = rows.iter().rposition(|r| r.start <= pos).unwrap_or(0);
         (rows, index)
     }
@@ -352,7 +369,7 @@ impl Editor {
             if self.buffer.char_at(end).is_none() {
                 break;
             }
-            rows.extend(wrap_paragraph(&self.buffer, end + 1, COLS));
+            rows.extend(self.wrap(end + 1));
         }
         rows.truncate(EDITOR_ROWS);
         rows

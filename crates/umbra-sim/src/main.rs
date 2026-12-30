@@ -1,10 +1,9 @@
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
-use std::time::Duration;
 
 use minifb::Scale;
-use umbra_sim::{Method, Options, parse_script};
+use umbra_sim::{Method, Options, Pace, parse_script};
 
 use crate::session::Session;
 
@@ -26,7 +25,9 @@ const USAGE: &str = "\
   --dict <辞書>      umbra-dictgen で作った辞書を使う (なければ 40 語のモック)
   --method <方式>    lattice (最小コスト法、既定)、open<差> (自信のない語をひらがなに開く)、
                      longest<N> (N 文節最長一致法)
-  --sd <ミリ秒>      語の並びを SD カードから読むものとし、512 バイトごとに待たせる
+  --sd               語の並びを SD カードから読むものとする
+  --pace <速さ>      実機での時間を見積もり、そのぶん待たせる。typical (ふつう)、slow (遅め)。
+                     slow,sd=5 のように書くと、SD の 512 バイトの読み出しを 5 ミリ秒にする
 
 --dict と --method は繰り返し指定でき、動かしながら F3 と F2 で切り替える。
 変換中に切り替えると、同じ読みを変換し直す。
@@ -54,6 +55,7 @@ fn run() -> Result<(), String> {
     let mut scale = Scale::X2;
     let mut path = None;
     let mut options = Options::default();
+    let mut pace = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -72,10 +74,9 @@ fn run() -> Result<(), String> {
                 let method = args.next().as_deref().and_then(Method::parse).ok_or(USAGE)?;
                 options.methods.push(method);
             }
-            "--sd" => {
-                let delay = args.next().and_then(|ms| ms.parse::<f64>().ok()).ok_or(USAGE)?;
-                options.sd_delay =
-                    Some(Duration::try_from_secs_f64(delay / 1000.0).map_err(|_| USAGE)?);
+            "--sd" => options.on_card = true,
+            "--pace" => {
+                pace = Some(args.next().as_deref().and_then(Pace::parse).ok_or(USAGE)?);
             }
             "-h" | "--help" => {
                 println!("{USAGE}");
@@ -91,7 +92,7 @@ fn run() -> Result<(), String> {
     }
     let path = path.unwrap_or_else(|| PathBuf::from("."));
     let resume = !matches!(mode, Mode::Script(_));
-    let session = Session::new(&path, resume, options.load()?)?;
+    let session = Session::new(&path, resume, options.load()?, pace)?;
     match mode {
         Mode::Window => window::run(session, scale),
         Mode::Terminal => terminal::run(session),
@@ -112,14 +113,14 @@ fn bypass_host_ime() -> Result<(), String> {
 }
 
 fn run_script(mut session: Session, script: &str) -> Result<(), String> {
-    session.app().refresh();
+    session.refresh();
     for event in parse_script(script)? {
         let quit = session.handle(event);
-        let dirty = session.app().refresh();
+        let update = session.refresh();
         let shift = if event.shift { "Shift+" } else { "" };
         let state = session.app().ime().state();
-        println!("{shift}{:?}: {state:?}, {}", event.key, session.describe(&dirty));
-        for r in dirty {
+        println!("{shift}{:?}: {state:?}, {}", event.key, session.describe(&update));
+        for r in update.dirty {
             println!("    x={} y={} {}x{}", r.x, r.y, r.width, r.height);
         }
         if quit {

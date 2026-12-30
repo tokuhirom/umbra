@@ -22,7 +22,7 @@ const KEYS = new Set([
 const $ = (id) => document.getElementById(id);
 const canvas = $("screen");
 const context = canvas.getContext("2d");
-const settings = ["dict", "method", "margin", "phrases", "scale"].map($);
+const settings = ["dict", "place", "method", "margin", "phrases", "pace", "scale"].map($);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
@@ -30,6 +30,10 @@ let wasm;
 /** ファイルの置き場所。`localStorage` と同じ使い方をする。 */
 let files;
 let saveTimer = 0;
+/** まだ処理していない操作。 */
+const tasks = [];
+/** 実機なら前の操作を処理している間。 */
+let busy = false;
 /** 選び直しが続いたとき、最後に選んだものだけを使うための番号。 */
 let choice = 0;
 
@@ -110,6 +114,29 @@ function draw() {
   context.putImageData(new ImageData(pixels, SIZE, SIZE), 0, 0);
 }
 
+/** 操作を処理して画面に出す。実機での時間を見積もるときは、そのぶん遅らせる。 */
+function run(task) {
+  tasks.push(task);
+  if (!busy) work();
+}
+
+/** 実機と同じく、溜まった操作をすべて処理してから 1 回だけ描く。 */
+function work() {
+  busy = true;
+  const start = performance.now();
+  for (const task of tasks.splice(0)) task();
+  const wait = wasm.umbra_refresh();
+  const spent = performance.now() - start;
+  const finish = () => {
+    busy = false;
+    draw();
+    showTime(spent);
+    if (tasks.length > 0) work();
+  };
+  if (wait > spent) setTimeout(finish, wait - spent);
+  else finish();
+}
+
 // ---- 文章と設定の保存
 
 function load(key) {
@@ -131,15 +158,17 @@ function store(key, value) {
 
 function autosave() {
   saveTimer = 0;
-  wasm.umbra_autosave();
-  draw();
+  run(wasm.umbra_autosave);
 }
 
 /** ページを離れるときの保存。 */
 function suspend() {
   clearTimeout(saveTimer);
   saveTimer = 0;
+  // あとから処理する機会がないので、待たずに済ませる
+  for (const task of tasks.splice(0)) task();
   wasm.umbra_suspend();
+  wasm.umbra_refresh();
   draw();
 }
 
@@ -246,7 +275,8 @@ function methodName() {
 }
 
 function label() {
-  return `${DICTS[$("dict").value].label} の辞書、${methodName()}`;
+  const place = $("place").value === "card" ? " (語は SD)" : "";
+  return `${DICTS[$("dict").value].label} の辞書${place}、${methodName()}`;
 }
 
 async function applySettings() {
@@ -268,19 +298,23 @@ async function applySettings() {
       }
     });
     if (mine !== choice) return;
-    const start = performance.now();
-    send(methodName());
-    wasm.umbra_choose(index);
-    draw();
-    showTime(start);
+    run(() => {
+      send($("pace").value);
+      wasm.umbra_pace();
+      send(methodName());
+      wasm.umbra_choose(index, $("place").value === "card");
+    });
   } catch (error) {
     console.error(error);
     if (mine === choice) $("status").textContent = `${dict.label} の辞書を読み込めませんでした`;
   }
 }
 
-function showTime(start) {
-  $("status").textContent = `${label()}、${(performance.now() - start).toFixed(1)} ms`;
+/** 実機での見積もりを出す。見積もらないなら、ブラウザでかかった時間を出す。 */
+function showTime(spent) {
+  const length = wasm.umbra_time();
+  const time = receive(wasm.umbra_output(), length) || `${spent.toFixed(1)} ms`;
+  $("status").textContent = `${label()}、${time}`;
 }
 
 function restoreSettings() {
@@ -325,12 +359,12 @@ function press(key, shift, ctrl) {
     applySettings();
     return true;
   }
-  const start = performance.now();
-  send(key);
-  wasm.umbra_key(shift);
-  saveTimer ||= setTimeout(autosave, 500);
-  draw();
-  showTime(start);
+  run(() => {
+    send(key);
+    wasm.umbra_key(shift);
+  });
+  // 見積もるときは、保存で待たされる間隔も実機に合わせる
+  saveTimer ||= setTimeout(autosave, $("pace").value === "off" ? 500 : 5000);
   return true;
 }
 
@@ -357,8 +391,7 @@ function onClear() {
   }
   disarmClear();
   for (const path of filePaths()) files.removeItem(FILE_PREFIX + path);
-  wasm.umbra_resume();
-  draw();
+  run(wasm.umbra_resume);
   canvas.focus();
 }
 

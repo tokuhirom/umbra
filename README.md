@@ -117,13 +117,24 @@ $ cargo run --release -p umbra-dictgen -- eval target/dict/2000000-512.umd latti
 $ cargo run --release -p umbra-dictgen -- learn target/dict/2000000-512.umd lattice target/dict/gsd.tsv > changed.tsv
 ```
 
-できた辞書はシミュレータで使えます。`--method` で変換方式を、`--sd` で語の本体を SD カードに置いた場合の
-待ち時間 (512 バイトごとのミリ秒) を指定します。SD を読んだ回数はウィンドウの題名に出ます。
+できた辞書はシミュレータで使えます。`--method` で変換方式を指定し、`--sd` を付けると語の本体を SD カードに
+置いたものとします。SD を読んだ回数はウィンドウの題名に出ます。
 `--dict` と `--method` は繰り返し指定でき、変換中に `F3` や `F2` を押すと、同じ読みを別の辞書や方式で変換し直します。
 
 ```console
 $ cargo run --release -p umbra-sim -- --dict target/dict/2000000-512.umd --method lattice --method open300 memo.md
-$ cargo run --release -p umbra-sim -- --dict target/dict/6500000-512.umd --sd 1 memo.md
+$ cargo run --release -p umbra-sim -- --dict target/dict/6500000-512.umd --sd --pace typical memo.md
+```
+
+`--pace` を付けると、キーの読み取り、計算、画面の転送、SD カードの読み書きに実機でかかる時間を見積もり、
+そのぶん表示を遅らせます。`typical` (ふつう) と `slow` (遅め) があります。実機で測った値ではありません。
+見積もり方は [ADR 0024](docs/adr/0024-device-pace.md) にあります。
+
+描き直す量や SD の読み書きは、CI で `crates/umbra-sim/tests/golden/work.txt` と比べています。
+意図して変えたときは、記録を書き直して差を確かめてください。
+
+```console
+$ UMBRA_UPDATE=1 cargo test -p umbra-sim --test work
 ```
 
 ### Web 版

@@ -1,0 +1,16 @@
+[package]
+name = "umbra-heap-test"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# 確保した量を数えるアロケータに要る。テストだけのクレートで、ほかからは使わない
+[lints.rust]
+unsafe_code = "deny"
+
+[dev-dependencies]
+umbra-files.workspace = true
+umbra-hal.workspace = true
+umbra-ime.workspace = true
+umbra-sim.workspace = true

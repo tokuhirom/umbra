@@ -1,83 +1,105 @@
 use umbra_hal::{Key, KeyEvent};
 use umbra_ime::Converter;
-use umbra_ime::image::ImageDictionary;
-use umbra_ime::mock::MockDictionary;
-use umbra_sim::{Desk, Frame, Method};
+use umbra_sim::{Desk, Frame, Meter, MeteredStorage, Method, Pace, Source, Time};
 
 #[cfg(target_family = "wasm")]
 use crate::local::LocalStorage as Store;
 #[cfg(not(target_family = "wasm"))]
 use umbra_files::MemoryStorage as Store;
 
-/// 終了まで置いたままにする辞書。実機の Flash と同じ扱い。
-type Dict = ImageDictionary<'static, &'static [u8]>;
-
 pub struct Web {
-    desk: Desk<Box<dyn Converter>, Store>,
+    desk: Desk<Box<dyn Converter>, MeteredStorage<Store>>,
     frame: Frame,
     /// canvas に渡す形 (メモリ上で R、G、B、A の順) の画素。
     rgba: Vec<u8>,
-    dicts: Vec<&'static [u8]>,
+    dicts: Vec<Source>,
     /// 選んでいる辞書。読み込む前はモックを使う。
-    dict: Option<usize>,
+    dict: Source,
     method: Method,
+    meter: Meter,
+    /// 実機での時間を見積もるなら、その速さ。
+    pace: Option<Pace>,
+    /// 最後に描き直すまでの仕事に、実機でかかる時間。
+    time: Option<Time>,
 }
 
 impl Web {
     pub fn new() -> Self {
         let method = Method::default();
-        let mut desk = Desk::resume(Store::default(), method.with(MockDictionary));
+        let (dict, meter) = (Source::Mock, Meter::default());
+        let storage = MeteredStorage::new(Store::default(), meter.clone());
+        let mut desk = Desk::resume(storage, dict.converter(method, &meter));
         desk.app.refresh();
         let frame = Frame::new(desk.app.screen());
-        let mut web = Self { desk, frame, rgba: Vec::new(), dicts: Vec::new(), dict: None, method };
+        let mut web = Self {
+            desk,
+            frame,
+            rgba: Vec::new(),
+            dicts: Vec::new(),
+            dict,
+            method,
+            meter,
+            pace: None,
+            time: None,
+        };
         web.refresh();
         web
     }
 
     /// 選んである辞書と方式のまま、保存してあるものを読み直して前回の続きを開く。
     pub fn resume(&mut self) {
-        self.desk = Desk::resume(std::mem::take(self.desk.storage()), self.converter());
+        let storage = std::mem::take(&mut self.desk.storage().inner);
+        let storage = MeteredStorage::new(storage, self.meter.clone());
+        self.desk = Desk::resume(storage, self.dict.converter(self.method, &self.meter));
         self.desk.app.refresh();
         self.frame = Frame::new(self.desk.app.screen());
-        self.refresh();
     }
 
     /// 辞書を加え、[`Web::choose`] に渡す番号を返す。形式が違えば `None`。
     pub fn add_dictionary(&mut self, bytes: Vec<u8>) -> Option<usize> {
-        ImageDictionary::from_bytes(&bytes)?;
-        self.dicts.push(bytes.leak());
+        self.dicts.push(Source::image(bytes, false)?);
         Some(self.dicts.len() - 1)
     }
 
     /// 辞書と変換方式を選ぶ。変換中なら同じ読みを変換し直す。
-    pub fn choose(&mut self, dict: usize, method: &str) -> bool {
-        let Some(method) = Method::parse(method).filter(|_| dict < self.dicts.len()) else {
+    /// `on_card` なら、語の並びを SD カードから読むものとする。
+    pub fn choose(&mut self, dict: usize, on_card: bool, method: &str) -> bool {
+        let (Some(&Source::Image { bytes, .. }), Some(method)) =
+            (self.dicts.get(dict), Method::parse(method))
+        else {
             return false;
         };
-        self.dict = Some(dict);
+        self.dict = Source::Image { bytes, on_card };
         self.method = method;
-        self.desk.app.set_converter(self.converter());
-        self.refresh();
+        self.desk.app.set_converter(self.dict.converter(method, &self.meter));
         true
+    }
+
+    /// 実機での時間を見積もる速さを `Pace::parse` の形で選ぶ。ほかの文字列なら見積もらない。
+    pub fn set_pace(&mut self, name: &str) {
+        self.pace = Pace::parse(name);
+        self.meter.take();
+    }
+
+    pub fn time(&self) -> Option<Time> {
+        self.time
     }
 
     /// ブラウザの `KeyboardEvent.key` を受け取る。
     pub fn key(&mut self, name: &str, shift: bool) {
         let Some(key) = parse_key(name) else { return };
+        self.meter.key();
         if self.desk.handle(KeyEvent { key, shift }) {
             self.desk.app.notify("タブを閉じて終了");
         }
-        self.refresh();
     }
 
     pub fn autosave(&mut self) {
         self.desk.save();
-        self.refresh();
     }
 
     pub fn suspend(&mut self) {
         self.desk.close();
-        self.refresh();
     }
 
     pub fn text(&self) -> String {
@@ -92,17 +114,12 @@ impl Web {
         &self.rgba
     }
 
-    fn converter(&self) -> Box<dyn Converter> {
-        match self.dict {
-            None => self.method.with(MockDictionary),
-            Some(i) => {
-                self.method.with(Dict::from_bytes(self.dicts[i]).expect("加えるときに確かめた"))
-            }
-        }
-    }
-
-    fn refresh(&mut self) {
+    /// 前回からの変化を画面に描く。
+    pub fn refresh(&mut self) {
         let dirty = self.desk.app.refresh();
+        self.meter.screen(self.desk.app.editor().take_wrapped(), &dirty);
+        let work = self.meter.take();
+        self.time = self.pace.map(|pace| pace.time(&work));
         self.frame.paint(self.desk.app.screen(), &dirty);
         self.rgba.clear();
         for pixel in self.frame.pixels() {
@@ -148,17 +165,18 @@ mod tests {
     #[test]
     fn converts_and_saves() {
         let mut web = Web::new();
-        web.desk.storage().put("memo.md", "前の文章。");
-        web.desk.storage().put(".umbra/recent", "0\tmemo.md\n");
+        web.desk.storage().inner.put("memo.md", "前の文章。");
+        web.desk.storage().inner.put(".umbra/recent", "0\tmemo.md\n");
         web.resume();
         assert_eq!((web.name().as_str(), web.text().as_str()), ("memo.md", "前の文章。"));
         web.key("End", false);
         let before = web.rgba().to_vec();
         type_keys(&mut web, "watashinonamae ");
+        web.refresh();
         assert_ne!(web.rgba(), before);
         web.key("Enter", false);
         web.autosave();
-        let saved = web.desk.storage().get("memo.md").unwrap();
+        let saved = web.desk.storage().inner.get("memo.md").unwrap();
         assert_eq!(saved, "前の文章。私の名前".as_bytes());
     }
 
@@ -176,6 +194,26 @@ mod tests {
         let mut web = Web::new();
         assert_eq!(web.add_dictionary(Vec::new()), None);
         assert_eq!(web.add_dictionary(vec![0; 1000]), None);
-        assert!(!web.choose(0, "lattice"));
+        assert!(!web.choose(0, false, "lattice"));
+    }
+
+    #[test]
+    fn estimates_the_time_only_when_asked() {
+        let mut web = Web::new();
+        web.key("a", false);
+        web.refresh();
+        assert_eq!(web.time(), None);
+        web.set_pace("typical");
+        web.key("a", false);
+        web.refresh();
+        let typing = web.time().unwrap();
+        assert!(!typing.keys.is_zero() && !typing.screen.is_zero() && typing.card.is_zero());
+        web.key("Enter", false);
+        web.autosave();
+        web.refresh();
+        assert!(!web.time().unwrap().card.is_zero());
+        web.set_pace("off");
+        web.refresh();
+        assert_eq!(web.time(), None);
     }
 }

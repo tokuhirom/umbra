@@ -24,6 +24,12 @@
     <label><span>辞書 <kbd>F3</kbd></span>
       <select id="dict"></select>
     </label>
+    <label>語の置き場所
+      <select id="place">
+        <option value="flash">Flash</option>
+        <option value="card">SD カード</option>
+      </select>
+    </label>
     <label><span>変換方式 <kbd>F2</kbd></span>
       <select id="method">
         <option value="lattice">最小コスト法</option>
@@ -36,6 +42,13 @@
     </label>
     <label id="phrases-field" hidden>N
       <input id="phrases" type="number" min="1" max="9" value="4">
+    </label>
+    <label>実機の速さ
+      <select id="pace">
+        <option value="off">まねない</option>
+        <option value="typical">ふつう (推定)</option>
+        <option value="slow">遅め (推定)</option>
+      </select>
     </label>
     <label id="scale-field">拡大
       <select id="scale">
@@ -69,6 +82,9 @@
     <div><dt><kbd>F4</kbd></dt><dd>カタカナにする。変換中は選んでいる文節だけで、続けて押すとひらがなにも変わる</dd></div>
     <div><dt><kbd>F2</kbd> <kbd>F3</kbd></dt><dd>方式と辞書の切り替え。変換中なら、同じ読みを変換し直す</dd></div>
   </dl>
+
+  <h2>実機の速さ</h2>
+  <p>「ふつう」か「遅め」を選ぶと、キーの読み取り、変換の計算、画面の書き換え、SD カードの読み書きに実機でかかりそうな時間を見積もり、そのぶん表示を遅らせます。語の置き場所の違いも、待ち時間に出ます。どれも推定で、実機ではまだ測っていません。自動保存も実機と同じ 5 秒ごとになります。</p>
 
   <h2>文章の扱い</h2>
   <p>打った文章はこのブラウザの中にだけ自動で保存し、どこにも送りません。ファイルを切り替えるときも、前の文章は残ります。ブラウザのデータを消すと文章も消えます。</p>

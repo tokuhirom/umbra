@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use umbra_ed::{Rect, SCREEN_HEIGHT, SCREEN_WIDTH};
 use umbra_hal::{Key, KeyEvent};
 use umbra_ime::Converter;
-use umbra_sim::{App, Converters, Desk};
+use umbra_sim::{App, Converters, Desk, MeteredStorage, Pace, Time};
 
 use crate::disk::DiskStorage;
 
@@ -12,18 +12,26 @@ pub type SimApp = App<Box<dyn Converter>>;
 
 /// 保管フォルダをつないだアプリに、変換器の切り替えを足したもの。
 pub struct Session {
-    desk: Desk<Box<dyn Converter>, DiskStorage>,
+    desk: Desk<Box<dyn Converter>, MeteredStorage<DiskStorage>>,
     converters: Converters,
+    pace: Option<Pace>,
     started: Instant,
 }
 
 impl Session {
     /// `path` がフォルダなら保管フォルダとして開き、`resume` なら前回の続きから始める。
     /// ファイルなら、それがあるフォルダを保管フォルダにする。
-    pub fn new(path: &Path, resume: bool, converters: Converters) -> Result<Self, String> {
+    pub fn new(
+        path: &Path,
+        resume: bool,
+        converters: Converters,
+        pace: Option<Pace>,
+    ) -> Result<Self, String> {
         let converter = converters.build();
+        let folder =
+            |root: PathBuf| MeteredStorage::new(DiskStorage::new(root), converters.meter().clone());
         let desk = if path.is_dir() {
-            let storage = DiskStorage::new(path.into());
+            let storage = folder(path.into());
             if resume { Desk::resume(storage, converter) } else { Desk::blank(storage, converter) }
         } else {
             let fail = |e: &str| format!("{}: {e}", path.display());
@@ -33,11 +41,11 @@ impl Session {
                 Some(dir) if dir != Path::new("") => dir,
                 _ => Path::new("."),
             };
-            Desk::open(DiskStorage::new(dir.into()), converter, name).map_err(|e| fail(&e))?
+            Desk::open(folder(dir.into()), converter, name).map_err(|e| fail(&e))?
         };
-        // 辞書を開くときの読み出しは数えない
-        converters.take_reads();
-        Ok(Self { desk, converters, started: Instant::now() })
+        // 起動するときの読み出しは数えない
+        converters.meter().take();
+        Ok(Self { desk, converters, pace, started: Instant::now() })
     }
 
     pub fn app(&mut self) -> &mut SimApp {
@@ -46,6 +54,7 @@ impl Session {
 
     /// 終了するなら真を返す。
     pub fn handle(&mut self, event: KeyEvent) -> bool {
+        self.converters.meter().key();
         // シミュレータだけの機能なので、アプリには渡さない
         match event.key {
             Key::F(2) => self.converters.next_method(),
@@ -75,16 +84,42 @@ impl Session {
         }
     }
 
-    /// 選んでいる方式と辞書、描き直した量、前回からの SD の読み出し回数。
-    pub fn describe(&self, dirty: &[Rect]) -> String {
+    /// 画面を組み立て直し、描き直す矩形と、前回からの仕事に実機でかかる時間を返す。
+    pub fn refresh(&mut self) -> Update {
+        let dirty = self.desk.app.refresh();
+        let meter = self.converters.meter();
+        meter.screen(self.desk.app.editor().take_wrapped(), &dirty);
+        let work = meter.take();
+        Update { dirty, sd_reads: work.sd_reads, time: self.pace.map(|pace| pace.time(&work)) }
+    }
+
+    /// 選んでいる方式と辞書、描き直した量、SD の読み出し回数、実機での時間。
+    pub fn describe(&self, update: &Update) -> String {
+        let dirty = &update.dirty;
         let area: u32 = dirty.iter().map(|r| u32::from(r.width) * u32::from(r.height)).sum();
         let percent = f64::from(area) * 100.0 / f64::from(SCREEN_WIDTH) / f64::from(SCREEN_HEIGHT);
-        let sd = match self.converters.take_reads() {
+        let sd = match update.sd_reads {
             0 => String::new(),
             n => format!("、SD {n} 回"),
         };
         let label = self.converters.label();
-        format!("{label}、描き直し {} 個 / 画面の {percent:.1}%{sd}", dirty.len())
+        let time = update.time.map_or(String::new(), |time| format!("、{time}"));
+        format!("{label}、描き直し {} 個 / 画面の {percent:.1}%{sd}{time}", dirty.len())
+    }
+}
+
+/// 画面を組み立て直した結果。
+pub struct Update {
+    pub dirty: Vec<Rect>,
+    sd_reads: u64,
+    time: Option<Time>,
+}
+
+impl Update {
+    /// 処理を始めた時刻 `start` から、実機と同じだけ時間がたつまで待つ。
+    pub fn wait(&self, start: Instant) {
+        let time = self.time.map_or(Duration::ZERO, |time| time.total());
+        std::thread::sleep(time.saturating_sub(start.elapsed()));
     }
 }
 
