@@ -5,3 +5,4 @@ __pycache__/
 /android/.kotlin/
 /android/build/
 /android/gate/build/
+/android/app/build/

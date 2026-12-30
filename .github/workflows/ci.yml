@@ -22,7 +22,7 @@ jobs:
         env:
           UMBRA_TRACES: ${{ runner.temp }}/traces.txt
       # Android 側の実装が、Rust のテストで起きたのと同じやりとりを再生する
-      - run: ./gradlew --no-daemon test
+      - run: ./gradlew --no-daemon :gate:test
         working-directory: android
         env:
           UMBRA_TRACES: ${{ runner.temp }}/traces.txt

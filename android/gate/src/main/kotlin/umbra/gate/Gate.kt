@@ -9,8 +9,16 @@ import java.nio.ByteOrder
  *
  * [vault] は原稿の保管場所、[private] はアプリだけが使う場所。作り直しても途中から続ける。
  * 届いた順に 1 つずつ [receive] に渡すこと。複数のスレッドから同時に呼んではいけない。
+ *
+ * Vault に書いたら、そのパスで [onWritten] を呼ぶ。
  */
-class Gate @Throws(IOException::class) constructor(private val vault: Files, private val private: Files) {
+class Gate
+@Throws(IOException::class)
+constructor(
+    private val vault: Files,
+    private val private: Files,
+    private val onWritten: (String) -> Unit = {},
+) {
     /** 受け取りかけの転送。 */
     private class Partial(val id: Long, val total: UInt, var received: UInt) {
         /** 最後に相手へ知らせた位置。 */
@@ -24,6 +32,24 @@ class Gate @Throws(IOException::class) constructor(private val vault: Files, pri
     /** 原稿ごとに、最後に保存したもの。新しい順。 */
     private var saved: List<Saved> =
         private.read(SAVED)?.decodeToString().orEmpty().lines().mapNotNull(::readSaved)
+
+    /**
+     * Vault に書いている途中で止まっていたら、書き直す。[receive] も新しい原稿を受け取る前に行うが、
+     * 壊れたファイルを早く直せるよう、アプリを始めたときにも呼ぶ。
+     */
+    @Throws(IOException::class)
+    fun recover() {
+        val path = private.read(WRITING)?.decodeToString().orEmpty()
+        if (path.isEmpty()) return
+        val body = received()?.body
+        val current = vault.read(path)
+        // 途中までの内容のときだけ書き直す。それ以外は、書く前だったか、書き終えたか、後から書き換えられたもの
+        if (body != null && current != null && current.size < body.size && body.copyOf(current.size).contentEquals(current)) {
+            vault.replace(path, body)
+            onWritten(path)
+        }
+        private.replace(WRITING, ByteArray(0))
+    }
 
     /** 届いた書き込みを処理し、通知で返すものを返す。[now] は `Hello` が来たときだけ呼ぶ。 */
     fun receive(data: ByteArray, now: () -> Message.Time): Message? {
@@ -44,6 +70,12 @@ class Gate @Throws(IOException::class) constructor(private val vault: Files, pri
 
     private fun offer(id: Long, total: UInt): Message {
         saved.find { it.id == id }?.let { return Message.Saved(id, it.renamed) }
+        try {
+            recover()
+        } catch (_: IOException) {
+            // 書き直すための内容を、次の原稿で消さない
+            return Message.Refused(id, Reason.STORAGE)
+        }
         if (total > MAX_TOTAL) return Message.Refused(id, Reason.TOO_LARGE)
         val p = partial
         if (p == null || p.id != id || p.total != total) return start(id, total)
@@ -90,17 +122,31 @@ class Gate @Throws(IOException::class) constructor(private val vault: Files, pri
             Message.Refused(id, Reason.STORAGE)
         }
 
-    /** 届いたデータが壊れていれば `null`。 */
-    private fun save(id: Long): Message? {
+    private class Received(val id: Long, val head: Head, val body: ByteArray)
+
+    /** 全部届いた原稿。足りないか、壊れていれば `null`。 */
+    private fun received(): Received? {
         val data = private.read(PARTIAL)?.drop(PARTIAL_HEADER_LEN) ?: return null
         val head = Head.decode(data) ?: return null
         val body = data.drop(head.length)
-        if (ByteBuffer.wrap(sha256(data.copyOf(head.length))).order(ByteOrder.LITTLE_ENDIAN).getLong() != id) return null
         if (Digest.of(body) != head.digest) return null
+        val id = ByteBuffer.wrap(sha256(data.copyOf(head.length))).order(ByteOrder.LITTLE_ENDIAN).getLong()
+        return Received(id, head, body)
+    }
+
+    /** 届いたデータが壊れていれば `null`。 */
+    private fun save(id: Long): Message? {
+        val received = received()?.takeIf { it.id == id } ?: return null
+        val head = received.head
         if (!isSafePath(head.path)) return Message.Refused(id, Reason.PATH)
 
         val target = chooseTarget(head)
-        if (!target.same) vault.replace(target.path, body)
+        if (!target.same) {
+            private.replace(WRITING, target.path.encodeToByteArray())
+            vault.replace(target.path, received.body)
+            private.replace(WRITING, ByteArray(0))
+            onWritten(target.path)
+        }
         val entry = Saved(id, target.path != head.path, head.path)
         saved = (listOf(entry) + saved.filter { it.path != head.path }).take(MAX_SAVED)
         val lines = saved.joinToString("") {
@@ -141,6 +187,9 @@ class Gate @Throws(IOException::class) constructor(private val vault: Files, pri
         private const val PARTIAL = "partial"
         private const val PARTIAL_HEADER_LEN = 12
         private const val SAVED = "saved"
+
+        /** Vault に書いている間だけ、そのパスを置く。 */
+        private const val WRITING = "writing"
         private const val MAX_SAVED = 1000
 
         private fun readPartial(data: ByteArray): Partial? {

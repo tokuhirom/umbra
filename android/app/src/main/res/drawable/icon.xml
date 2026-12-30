@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- 紙と、そこへ届く矢印 -->
+    <path
+        android:fillColor="#FF607D8B"
+        android:fillType="evenOdd"
+        android:pathData="M10,4h28v40h-28z M14,8v32h20v-32z" />
+    <path
+        android:fillColor="#FF607D8B"
+        android:pathData="M22,13h4v12h5l-7,8l-7,-8h5z" />
+</vector>

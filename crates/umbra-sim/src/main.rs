@@ -150,6 +150,10 @@ fn run_script(mut session: Session, script: &str) -> Result<(), String> {
         session.tick();
         std::thread::sleep(Duration::from_millis(5));
     }
+    if syncing {
+        // 次に同じフォルダで動かしたときに、続きから始める
+        session.close()?;
+    }
     session.app().refresh();
     println!("{}", terminal::draw(session.app(), "\n", false));
     if syncing && session.sync_failed() {
