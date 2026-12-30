@@ -83,11 +83,12 @@ def sync(keys, link_options="", ok=True):
         [SIM, "--link", link, "--script", f"{keys}<esc>y", str(CARD)], capture_output=True, timeout=180
     )
     output = result.stdout.decode()
-    print(f"sync {time.monotonic() - started:.1f}s", result.stderr.decode().strip().replace("\n", " / "))
+    messages = result.stderr.decode()
+    print(f"sync {time.monotonic() - started:.1f}s", messages.strip().replace("\n", " / "))
     if (result.returncode == 0) != ok:
         print("\n".join(output.splitlines()[-23:]))
         raise AssertionError(f"umbra-sim exited with {result.returncode}")
-    return output
+    return output, messages
 
 
 def vault():
@@ -135,7 +136,7 @@ def main():
     accepting = threading.Thread(target=accept)
     accepting.start()
     try:
-        output = sync("watashinonamae<space><enter>")
+        output, _ = sync("watashinonamae<space><enter>")
     finally:
         accepting.join()
         if failure:
@@ -162,7 +163,9 @@ def main():
     keys = "wagahai<enter>"
     sync(keys, "--cut-after 60000", ok=False)
     expect(conflict)
-    sync("")
+    _, messages = sync("")
+    sent = int(re.search(r"(\d+) バイト送りました", messages)[1])
+    assert sent < len(long.encode()) - 30000, f"started over: {sent} bytes"
     expect(conflict | {"日記/長い.md": "わがはい" + long[1:]})
 
     step("アプリを更新しても受け取り続ける")

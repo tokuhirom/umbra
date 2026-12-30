@@ -137,6 +137,7 @@ async def talk(args, device, connection):
             try:
                 frame = await reader.readexactly(int.from_bytes(await reader.readexactly(2), "little"))
             except asyncio.IncompleteReadError:
+                log(f"{sent} バイト送りました")
                 return
             await upload.write_value(frame, with_response=False)
             sent += len(frame)
