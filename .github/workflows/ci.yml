@@ -12,7 +12,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # このリポジトリは SHA-256 形式なので v6.0.3 以降が必要
+      - uses: actions/checkout@v7
       # std のないターゲットでビルドし、no_std が保たれていることを確かめる
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --target thumbv7em-none-eabi
       - run: cargo +stable fmt --all --check
