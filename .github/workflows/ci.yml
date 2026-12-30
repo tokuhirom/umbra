@@ -26,5 +26,5 @@ jobs:
         working-directory: android
         env:
           UMBRA_TRACES: ${{ runner.temp }}/traces.txt
-      - run: cargo +stable check --locked --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-files -p umbra-gate
+      - run: cargo +stable check --locked --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-files -p umbra-app -p umbra-gate
       - run: cargo +stable check --locked --target wasm32-unknown-unknown -p umbra-web

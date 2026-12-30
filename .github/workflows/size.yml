@@ -1,0 +1,69 @@
+name: Size
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: size-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    outputs:
+      report: ${{ steps.measure.outputs.report }}
+    steps:
+      # このリポジトリは SHA-256 形式なので v6.0.3 以降が必要
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # PR では、マージ先 (HEAD^1) と比べる
+          fetch-depth: 2
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --target thumbv8m.main-none-eabihf
+      - run: rustup default stable
+      - run: cargo fmt --check
+        working-directory: firmware/size-probe
+      - run: cargo clippy --release --locked --features secure -- -D warnings
+        working-directory: firmware/size-probe
+      - id: measure
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          base=()
+          if [ "$EVENT" = pull_request ]; then
+            git worktree add --detach "$RUNNER_TEMP/base" HEAD^1
+            base=(--base "$RUNNER_TEMP/base")
+          fi
+          tools/measure-size.py "${base[@]}" > report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          mark=$(openssl rand -hex 16)
+          { echo "report<<$mark"; cat report.md; echo "$mark"; } >> "$GITHUB_OUTPUT"
+
+  # PR のコードを動かす所に書き込みの権限を渡さないよう、別のジョブにする
+  comment:
+    needs: measure
+    # フォークからの PR には書き込めない
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          COMMENTS: repos/${{ github.repository }}/issues/${{ github.event.number }}/comments
+          REPORT: ${{ needs.measure.outputs.report }}
+        run: |
+          mark='<!-- umbra-size -->'
+          # 1 つの PR にコメントは 1 つだけにして、書き換える
+          old=$(gh api --paginate "$COMMENTS" --jq \
+            ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$mark\"))) | .url" | head -n 1)
+          if [ -n "$old" ]; then
+            gh api -X PATCH "$old" -f body="$mark"$'\n'"$REPORT" --silent
+          else
+            gh api "$COMMENTS" -f body="$mark"$'\n'"$REPORT" --silent
+          fi

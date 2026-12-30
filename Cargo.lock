@@ -384,6 +384,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "umbra-app"
+version = "0.1.0"
+dependencies = [
+ "umbra-ed",
+ "umbra-files",
+ "umbra-hal",
+ "umbra-ime",
+]
+
+[[package]]
 name = "umbra-dictgen"
 version = "0.1.0"
 dependencies = [
@@ -432,6 +442,7 @@ name = "umbra-sim"
 version = "0.1.0"
 dependencies = [
  "minifb",
+ "umbra-app",
  "umbra-draw",
  "umbra-ed",
  "umbra-files",
