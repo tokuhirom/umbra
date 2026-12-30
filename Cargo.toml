@@ -9,6 +9,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+umbra-app = { path = "crates/umbra-app" }
 umbra-draw = { path = "crates/umbra-draw" }
 umbra-ed = { path = "crates/umbra-ed" }
 umbra-hal = { path = "crates/umbra-hal" }

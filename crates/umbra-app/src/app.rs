@@ -1,3 +1,7 @@
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use umbra_ed::{COLS, DOCK_ROWS, Editor, Grid, Rect, Screen, Style, char_cells};
 use umbra_hal::{Key, KeyEvent};
 use umbra_ime::{Converter, Ime, Mode, State};
@@ -107,7 +111,7 @@ impl<C: Converter> App<C> {
     }
 
     fn handle_command(&mut self, key: Key) -> Option<Effect> {
-        let quit_warned = std::mem::take(&mut self.quit_warned);
+        let quit_warned = core::mem::take(&mut self.quit_warned);
         self.command_bar = false;
         match key {
             Key::Char('s') => return Some(Effect::Save),

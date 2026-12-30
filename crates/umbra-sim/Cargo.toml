@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+umbra-app.workspace = true
 umbra-draw.workspace = true
 umbra-ed.workspace = true
 umbra-hal.workspace = true

@@ -21,6 +21,7 @@ ADR はその時点での判断の記録です。後から覆してかまいま�
 | [0014](0014-bitmap-font-and-painter.md) | 画面は東雲ゴシックの 16 ドットで、`umbra-draw` が描く | 有効 |
 | [0015](0015-prune-nodes-within-margin.md) | ひらがなに開く設定でも、結果に影響しない語を途中で捨てる | 有効 |
 | [0016](0016-web-simulator.md) | Web 版は WebAssembly を直接呼び、GitHub Pages に置く | 有効 |
+| [0019](0019-flash-budget.md) | Flash と RAM の使用量を PR ごとに測り、辞書の枠は機能がそろってから決める | 有効 |
 
 ## 書き方
 

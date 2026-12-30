@@ -1,16 +1,10 @@
-//! PC 上で `umbra-ime` と `umbra-ed` をつないで動かすシミュレータ。
-//!
-//! [`App`] と [`Keymap`] は端末に依存しない。実機のファームウェアを作るときに
-//! `no_std` のクレートへ切り出せるよう、`std` 固有の機能を使っていない。
+//! アプリ本体 (`umbra-app`) を PC で動かすシミュレータ。
 
-mod app;
 mod frame;
-mod keymap;
 mod options;
 mod script;
 
-pub use app::{App, Effect};
 pub use frame::Frame;
-pub use keymap::Keymap;
 pub use options::{Converters, Method, Options};
 pub use script::parse_script;
+pub use umbra_app::{App, Effect, Keymap};
