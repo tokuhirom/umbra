@@ -148,10 +148,11 @@ impl Storage for Disk {
         let cut = Self::spend(inner)?;
         if cut != Some(false) {
             let data = data.concat();
-            if let Some(old) = inner.files.get(path) {
-                if old != data && inner.protected.contains(old) {
-                    inner.check_kept(path, old);
-                }
+            if let Some(old) = inner.files.get(path)
+                && old != data
+                && inner.protected.contains(old)
+            {
+                inner.check_kept(path, old);
             }
             inner.seen.insert(data.clone());
             inner.files.put(path, data);

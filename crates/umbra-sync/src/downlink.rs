@@ -272,7 +272,7 @@ fn decide<S: Storage>(
     let stat = storage.stat(path)?;
     let current = digest_file(storage, path)?.map(|(digest, _)| digest);
     let deleted = head.digest == DELETED;
-    if current == Some(head.digest).filter(|_| !deleted) {
+    if !deleted && current == Some(head.digest) {
         unsent.forget(storage, path)?;
         return Ok(Decision::Done { stored: true, event: None });
     }

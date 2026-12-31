@@ -28,7 +28,7 @@ class MainActivity : Activity() {
         settings = Settings(this)
         switch =
             Switch(this).apply {
-                text = "受け取る"
+                text = "同期する"
                 textSize = 20f
                 setOnClickListener { if (isChecked) turnOn() else turnOff() }
             }
@@ -37,7 +37,7 @@ class MainActivity : Activity() {
         history = text(16f)
         val choose =
             Button(this).apply {
-                text = "保存先のフォルダを選ぶ"
+                text = "フォルダを選ぶ"
                 setOnClickListener { chooseFolder() }
             }
         val views =
@@ -47,7 +47,7 @@ class MainActivity : Activity() {
                 folder,
                 choose,
                 text(14f, HELP),
-                text(18f, "受け取った原稿"),
+                text(18f, "最近の変更"),
                 history,
             )
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -71,7 +71,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         ReceiverService.onChange = ::refresh
-        // 強制的に止められていても、開けばまた受け取る
+        // 強制的に止められていても、開けばまた同期できる
         ReceiverService.apply(this)
         refresh()
     }
@@ -90,7 +90,7 @@ class MainActivity : Activity() {
     private fun refresh() {
         switch.isChecked = settings.receiving
         state.text = ReceiverService.state
-        folder.text = "保存先: ${settings.vaultName ?: "まだ選んでいません"}"
+        folder.text = "フォルダ: ${settings.vaultName ?: "まだ選んでいません"}"
         val entries = settings.history.map { (at, path) -> "$path\n${DateUtils.getRelativeTimeSpanString(at)}" }
         history.text = if (entries.isEmpty()) "まだありません" else entries.joinToString("\n\n")
     }
@@ -115,11 +115,11 @@ class MainActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
-        // 通知は断られても受け取れる
+        // 通知は断られても同期できる
         if (ReceiverService.isPermitted(this)) {
             turnOn()
         } else {
-            state.text = "「付近のデバイス」の権限がないと受け取れません"
+            state.text = "「付近のデバイス」の権限がないと同期できません"
         }
     }
 
@@ -139,8 +139,10 @@ class MainActivity : Activity() {
     private companion object {
         val DOCUMENTS: Uri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents")
         const val HELP =
-            "原稿を保存するフォルダを選んでください。中の原稿は、ほかのアプリでも開けます。Obsidian で使うなら、" +
-                "「デバイスのストレージ」に作った保管庫か、その中のフォルダを選びます。\n\nPicoCalc で Esc、y の順に押すと届きます。初めてのときは、" +
-                "ペアリングを許可するかを尋ねる画面か通知が出ます。"
+            "PicoCalc の原稿とそろえるフォルダを選んでください。中の原稿は、ほかのアプリでも開けます。Obsidian で使うなら、" +
+                "「デバイスのストレージ」に作った保管庫か、その中のフォルダを選びます。\n\nPicoCalc で Esc、y の順に押すと、" +
+                "両方の変更がそろいます。初めてのときは、ペアリングを許可するかを尋ねる画面か通知が出ます。\n\n" +
+                "PicoCalc に送るのは、フォルダの直下にある 128KB までの .md と .txt です。ここで消した原稿は、PicoCalc では .trash に移ります。" +
+                "両方で書き換えた原稿は、PicoCalc で書いたほうの名前に (PicoCalc) を付けて、両方を残します。"
     }
 }

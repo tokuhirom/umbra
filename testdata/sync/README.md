@@ -18,20 +18,26 @@ $ UMBRA_UPDATE=1 cargo test -p umbra-gate --test vectors
 
 | 結果 | 続く値 |
 | --- | --- |
-| `hello` | なし |
-| `time` | UNIX 時刻 (秒)、時差 (分) |
+| `hello` | カードの番号 |
+| `time` | カードの番号の下 4 バイト、UNIX 時刻 (秒)、時差 (分) |
 | `offer` | id、全体の長さ |
 | `data` | id、位置、中身 |
 | `want` | id、位置 |
 | `saved` | id、別名なら 1 |
 | `refused` | id、理由 (`path`、`too-large`、`storage`) |
+| `next` | カードの番号、調べ直すなら 1 |
+| `give` | id、全体の長さ |
+| `nothing` `checking` | なし |
+| `fetch` | id、位置、長さ |
+| `took` | id、カードに反映したら 1 |
+| `noted` | id |
 | `error` | 理由 (`truncated`、`bad-crc`、`unsupported-version`、`malformed`) |
 
-id は 16 桁の 16 進、ほかの数は 10 進です。
+id とカードの番号は 16 桁 (下 4 バイトだけなら 8 桁) の 16 進、ほかの数は 10 進です。
 
 ## `receiving.txt`
 
-受け取る側 (Android) の振る舞いです。空の保存先から始め、上から順に実行します。
+Android 側の振る舞いです。受け取って保存する場面と、変わったものを渡す場面があります。空の保存先から始め、上から順に実行します。
 ファイルの内容では、改行を `\n`、`\` を `\\` と書きます。
 
 | 行 | すること |

@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # 受信アプリを作り、シミュレータで書いた原稿が仮想の BLE を通って届くことを確かめる
+  # 同期アプリを作り、シミュレータで書いた原稿が仮想の BLE を通って届くことを確かめる
   app:
     runs-on: ubuntu-latest
     timeout-minutes: 25

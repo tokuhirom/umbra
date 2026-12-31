@@ -46,7 +46,7 @@ class User(PairingDelegate):
 
 
 class Phone:
-    """受信アプリを入れたスマホ。アドレスは、Android と同じく時々変わる。"""
+    """同期アプリを入れたスマホ。アドレスは、Android と同じく時々変わる。"""
 
     def __init__(self, radio, work, name):
         self.radio, self.name, self.keys = radio, name, work / name / "keys.json"
@@ -103,8 +103,7 @@ class Phone:
         await self.advertise()
 
     def files(self):
-        paths = (path for path in self.vault.rglob("*") if path.is_file())
-        return {str(path.relative_to(self.vault)): path.read_text() for path in paths}
+        return read_all(self.vault)
 
     async def stop(self):
         self.answering.cancel()
@@ -146,6 +145,9 @@ class Pico:
         self.radio, self.work, self.card = radio, work, work / "card"
         self.card.mkdir()
 
+    def files(self):
+        return {name: text for name, text in read_all(self.card).items() if not name.startswith(".umbra/")}
+
     async def sync(self, keys, options="", failure=None):
         """シミュレータでキーを打ち、同期が終わるまで待つ。`failure` は、できないはずのときの理由。"""
         link = f"{LINK} {self.radio.address} --state {self.work / 'state'} {options}"
@@ -162,13 +164,18 @@ class Pico:
         return output, messages
 
 
+def read_all(folder):
+    paths = (path for path in folder.rglob("*") if path.is_file())
+    return {str(path.relative_to(folder)): path.read_text() for path in paths}
+
+
 def step(name):
     print(f"\n== {name}")
 
 
-def expect(phone, files):
-    summary = {name: (len(text), text[:40]) for name, text in phone.files().items()}
-    assert phone.files() == files, summary
+def expect(side, files):
+    summary = {name: (len(text), text[:40]) for name, text in side.files().items()}
+    assert side.files() == files, summary
 
 
 async def run(work):
@@ -218,6 +225,25 @@ async def scenario(radio, work):
     assert not stranger.user.numbers
     await stranger.stop()
 
+    step("スマホで足したもの、書き換えたもの、消したものが、カードに届く")
+    (phone.vault / "無題.md").write_text("スマホで書いた")
+    (phone.vault / "メモ.txt").write_text("新しいメモ")
+    await pico.sync("")
+    both = {"無題.md": "スマホで書いた", "メモ.txt": "新しいメモ"}
+    expect(phone, both)
+    expect(pico, both)
+    (phone.vault / "メモ.txt").unlink()
+    await pico.sync("")
+    expect(phone, {"無題.md": "スマホで書いた"})
+    expect(pico, {"無題.md": "スマホで書いた", ".trash/メモ.txt": "新しいメモ"})
+
+    step("両方で書き換えたら、どちらにも両方が残る")
+    (phone.vault / "無題.md").write_text("スマホの続き")
+    await pico.sync("<end>- ")
+    short = {"無題.md": "スマホの続き", "無題 (PicoCalc).md": "スマホで書いた- "}
+    expect(phone, short)
+    expect(pico, short | {".trash/メモ.txt": "新しいメモ"})
+
     step("長い原稿が途中で切れても、続きから届く")
     text = "吾輩は猫である。名前はまだ無い。\n" * 2600
     (pico.card / "長い.md").write_text(text[1:])
@@ -226,7 +252,13 @@ async def scenario(radio, work):
     _, messages = await pico.sync("")
     sent = int(re.search(r"(\d+) バイト送りました", messages)[1])
     assert sent < len(text.encode()) - 30000, f"started over: {sent} bytes"
-    expect(phone, {"無題.md": "私の名前- - ", "長い.md": "わがはい" + text[1:]})
+    expect(phone, short | {"長い.md": "わがはい" + text[1:]})
+
+    step("長い原稿も、スマホから届く")
+    (phone.vault / "長い.md").write_text(text)
+    await pico.sync("")
+    expect(phone, short | {"長い.md": text})
+    expect(pico, short | {"長い.md": text, ".trash/メモ.txt": "新しいメモ"})
 
     step("鍵をなくしたら、ペアリングし直す")
     (work / "state/pairing").unlink()
