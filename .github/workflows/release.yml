@@ -1,0 +1,88 @@
+name: Release
+
+# main が進むたびに tagpr がリリースのプルリクエストを作り直し、それをマージするとタグを打つ (ADR 0031)
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tagpr:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: read
+    outputs:
+      tag: ${{ steps.tagpr.outputs.tag }}
+    steps:
+      # このリポジトリは SHA-256 形式なので v6.0.3 以降が必要
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: tagpr
+        uses: Songmu/tagpr@73186501bab29a71f1a712b7b2268ee84ba29ed4 # v1.22.1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  # GITHUB_TOKEN で打ったタグでは別のワークフローが動かないので、ここで続けて作る
+  build:
+    needs: tagpr
+    if: needs.tagpr.outputs.tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.tagpr.outputs.tag }}
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target thumbv8m.main-none-eabihf
+      - run: rustup default stable
+      - run: tools/package-firmware.sh "$RUNNER_TEMP/firmware"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firmware
+          path: ${{ runner.temp }}/firmware
+          if-no-files-found: error
+
+  # ビルドで動くコードに書き込みの権限を渡さないよう、別のジョブにする
+  publish:
+    needs: [tagpr, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.tagpr.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: firmware
+          path: firmware
+      - run: gh release upload "$TAG" firmware/* --clobber
+      - name: 注意書きを付けて Pre-release として公開する
+        run: |
+          mark='<!-- umbra-firmware -->'
+          gh release view "$TAG" --json body --jq .body > notes.md
+          if ! grep -qF "$mark" notes.md; then
+            cat - notes.md > body.md <<EOF
+          $mark
+          > [!WARNING]
+          > **PicoCalc の実機では動作未検証です。** ビルドが通ることと、PC でのテストだけを確かめています。
+          > SD カードの中身は、先にバックアップを取ってください。
+
+          Raspberry Pi Pico 2 W を載せた PicoCalc 用です。書き込み方は[手引き](https://github.com/$GH_REPO/blob/$TAG/docs/firmware.md)にあります。
+
+          | ファイル | 中身 |
+          | --- | --- |
+          | \`umbra-check.uf2\` | 最初に書き込む確認用。画面、キー、電池、SD カードを順に調べる |
+          | \`umbra.uf2\` | Umbra 本体と変換辞書 |
+          | \`umbra.elf\` | 途中で止まったときに、場所を調べるためのもの |
+          | \`LICENSES.txt\` | 入っているものの著作権表示とライセンス |
+
+          EOF
+            mv body.md notes.md
+          fi
+          gh release edit "$TAG" --notes-file notes.md --prerelease --draft=false
