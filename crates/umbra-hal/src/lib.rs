@@ -84,6 +84,10 @@ pub trait Storage {
     /// ファイルを移す。`to` がすでにあれば、触らずに偽を返す。途中のフォルダがなければ作る。
     /// 途中で電源が落ちても、`from` か `to` の少なくとも一方に全文が残ること。
     fn rename(&mut self, from: &str, to: &str) -> Result<bool, Self::Error>;
+
+    /// `to` を `from` の中身で置き換え、`from` をなくす。`to` がなければ [`Storage::rename`] と同じ。
+    /// 途中で電源が落ちても `to` には元の内容か新しい内容のどちらかが残ること。`from` は失われてもよい。
+    fn replace_with(&mut self, from: &str, to: &str) -> Result<(), Self::Error>;
 }
 
 /// フォルダを持たない保管場所のための [`Storage::list`]。`paths` は並べ替えてあること。

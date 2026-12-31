@@ -9,7 +9,9 @@ use umbra_files::{
 use umbra_hal::{BleLink, KeyEvent, Storage, Time};
 use umbra_ime::{Converter, State};
 
-use crate::outgoing::{Outgoing, Tracked};
+use umbra_sync::is_same_name;
+
+use crate::outgoing::{Change, Outgoing, Tracked};
 use crate::{App, Effect};
 
 /// 変換の学習とユーザー辞書 (ADR 0017)。どちらもタブ区切りのテキスト。
@@ -173,8 +175,36 @@ impl<C: Converter, S: Storage> Desk<C, S> {
 
     /// つながっている間、繰り返し呼ぶ。待たずに戻る。`now` は [`Desk::tick`] と同じ。
     pub fn pump<L: BleLink>(&mut self, now: Duration, link: &mut L) {
-        self.outgoing.pump(now, self.shelf.storage(), link);
+        // 書きかけの原稿は、足元のファイルを入れ替えない
+        let busy = self.app.editor().is_modified() || self.app.ime().state() != State::Idle;
+        let editing = busy.then(|| self.shelf.path().to_owned());
+        self.outgoing.pump(now, self.shelf.storage(), link, editing.as_deref());
+        if let Some(change) = self.outgoing.change.take() {
+            self.apply(&change);
+        }
         self.show_sync();
+    }
+
+    /// 同期で変わった原稿を開いていたら、画面にも反映する。
+    fn apply(&mut self, change: &Change) {
+        let (path, removed) = match change {
+            Change::Received(path) => (path, false),
+            Change::Removed(path) => (path, true),
+        };
+        if removed {
+            self.shelf.forget(path);
+        }
+        if !is_same_name(self.app.path(), path) {
+            return;
+        }
+        if removed {
+            self.app.clear();
+            self.app.notify("開いていた原稿は、スマホで消されました");
+        } else if !self.shelf.reload(self.app.editor_mut()) {
+            self.app.clear();
+            self.app.notify("受け取った原稿を開き直せません");
+        }
+        self.app.end_search();
     }
 
     /// つながらなかったか、途中で切れた。

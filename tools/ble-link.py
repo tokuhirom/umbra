@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""シミュレータを、本物の BLE で Android の受信アプリにつなぐ。
+"""シミュレータを、本物の BLE で Android の同期アプリにつなぐ。
 
 umbra-sim の --link に渡して使う。標準入出力の形式は crates/umbra-sim/src/link.rs にある。
 BLE は OS を通さず、Bumble (pip install bumble) が直接扱う。Linux では先に Bluetooth を止める。

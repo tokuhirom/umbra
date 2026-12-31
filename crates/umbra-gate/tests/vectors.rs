@@ -7,7 +7,7 @@ mod common;
 use common::{Disk, Trace, escape, hex};
 use umbra_gate::{Gate, MAX_TOTAL};
 use umbra_hal::Storage;
-use umbra_sync::{DELETED, Error, Head, Message, Reason, Step, Unsent, Uplink, crc32, sha256};
+use umbra_sync::{DELETED, Error, Head, Message, Reason, Session, Step, Unsent, crc32, sha256};
 
 fn check(name: &str, text: &str) {
     let path = format!("{}/../../testdata/sync/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -21,8 +21,17 @@ fn check(name: &str, text: &str) {
 
 fn describe(message: &Message) -> String {
     match message {
-        Message::Hello => "hello".into(),
-        Message::Time { unix, utc_offset_minutes } => format!("time {unix} {utc_offset_minutes}"),
+        Message::Hello { card } => format!("hello {card:016x}"),
+        Message::Time { card, unix, utc_offset_minutes } => {
+            format!("time {card:08x} {unix} {utc_offset_minutes}")
+        }
+        Message::Next { card, restart } => format!("next {card:016x} {}", u8::from(*restart)),
+        Message::Fetch { id, offset, len } => format!("fetch {id:016x} {offset} {len}"),
+        Message::Took { id, stored } => format!("took {id:016x} {}", u8::from(*stored)),
+        Message::Give { id, total } => format!("give {id:016x} {total}"),
+        Message::Nothing => "nothing".into(),
+        Message::Checking => "checking".into(),
+        Message::Noted { id } => format!("noted {id:016x}"),
         Message::Offer { id, total } => format!("offer {id:016x} {total}"),
         Message::Data { id, offset, payload } => {
             format!("data {id:016x} {offset} {}", hex(payload))
@@ -61,9 +70,14 @@ fn messages() {
     let mut text =
         String::from("# 1 行に 1 件で、バイト列、タブ、読んだ結果の順。詳しくは README.md\n");
     let good = [
-        Message::Hello,
-        Message::Time { unix: 1_798_630_000, utc_offset_minutes: 540 },
-        Message::Time { unix: u64::from(u32::MAX) + 1, utc_offset_minutes: -210 },
+        Message::Hello { card: 0 },
+        Message::Hello { card: id },
+        Message::Time { card: 0x89ab_cdef, unix: 1_798_630_000, utc_offset_minutes: 540 },
+        Message::Time {
+            card: 0x89ab_cdef,
+            unix: u64::from(u32::MAX) + 1,
+            utc_offset_minutes: -210,
+        },
         Message::Offer { id, total: 70_000 },
         Message::Offer { id: u64::MAX, total: u32::MAX },
         Message::Data { id, offset: 65_536, payload: b"\x00\x7f\x80\xff" },
@@ -74,6 +88,15 @@ fn messages() {
         Message::Refused { id, reason: Reason::Path },
         Message::Refused { id, reason: Reason::TooLarge },
         Message::Refused { id, reason: Reason::Storage },
+        Message::Next { card: id, restart: true },
+        Message::Next { card: id, restart: false },
+        Message::Fetch { id, offset: 65_536, len: 494 },
+        Message::Took { id, stored: true },
+        Message::Took { id, stored: false },
+        Message::Give { id, total: 70_000 },
+        Message::Nothing,
+        Message::Checking,
+        Message::Noted { id },
     ];
     for message in good {
         let data = encode(&message);
@@ -83,7 +106,7 @@ fn messages() {
 
     let offer = Message::Offer { id, total: 1 };
     let saved = Message::Saved { id, renamed: true };
-    let time = Message::Time { unix: 0, utc_offset_minutes: 0 };
+    let time = Message::Time { card: 0x89ab_cdef, unix: 0, utc_offset_minutes: 0 };
     let mut flipped = encode(&offer);
     flipped[5] ^= 0x10;
     let bad = [
@@ -91,12 +114,12 @@ fn messages() {
         (vec![1, 1, 0], Error::Truncated),
         (encode(&offer)[..17].to_vec(), Error::BadCrc),
         (flipped, Error::BadCrc),
-        (tampered(&Message::Hello, |d| d[0] = 2), Error::UnsupportedVersion(2)),
-        (tampered(&Message::Hello, |d| d[1] = 9), Error::Malformed),
-        (tampered(&Message::Hello, |d| d.push(0)), Error::Malformed),
+        (tampered(&Message::Nothing, |d| d[0] = 1), Error::UnsupportedVersion(1)),
+        (tampered(&Message::Nothing, |d| d[1] = 9), Error::Malformed),
+        (tampered(&Message::Nothing, |d| d.push(0)), Error::Malformed),
         (tampered(&offer, |d| d.truncate(13)), Error::Malformed),
         (tampered(&saved, |d| d[10] = 2), Error::Malformed),
-        (tampered(&time, |d| d[10..12].copy_from_slice(&841i16.to_le_bytes())), Error::Malformed),
+        (tampered(&time, |d| d[14..16].copy_from_slice(&841i16.to_le_bytes())), Error::Malformed),
     ];
     for (data, error) in bad {
         assert_eq!(Message::decode(&data), Err(error));
@@ -128,6 +151,8 @@ impl<'a> Case<'a> {
         let (vault, private) = (Disk::default(), Disk::default());
         let gate = Gate::new(vault.clone(), private.clone()).unwrap();
         let (card, unsent) = (Disk::default(), Unsent::default());
+        card.set_peer(&vault);
+        vault.set_peer(&card);
         Self { trace, card, unsent, vault, private, gate }
     }
 
@@ -146,10 +171,10 @@ impl<'a> Case<'a> {
         self.trace.line(&format!("write {path}\t{}", escape(text.as_bytes())));
     }
 
-    fn send(&mut self, data: &[u8]) -> Option<Message<'static>> {
+    fn send(&mut self, data: &[u8]) -> Option<Vec<u8>> {
         let reply = self.gate.receive(data, 1_798_630_000, 540);
         self.trace.exchange(data, 1_798_630_000, 540, reply);
-        reply
+        reply.map(|reply| encode(&reply))
     }
 
     fn restart(&mut self) {
@@ -159,18 +184,17 @@ impl<'a> Case<'a> {
 
     /// 本物の PicoCalc 側とつなぐ。`limit` 個送ったら切れ、最後の返事は届かない。
     fn connect(&mut self, limit: usize) {
-        let mut uplink = Uplink::new();
+        let mut session = Session::new();
         let mut out = [0; 244];
         for sent in 1.. {
-            match uplink.poll(0, &mut self.unsent, &mut self.card, &mut out).unwrap() {
+            match session.poll(0, &mut self.unsent, &mut self.card, &mut out).unwrap() {
                 Step::Send(len) => {
                     let reply = self.send(&out[..len]);
                     if sent == limit {
                         return;
                     }
                     if let Some(reply) = reply {
-                        let reply = encode(&reply);
-                        uplink.receive(0, &reply, &mut self.unsent, &mut self.card).unwrap();
+                        session.receive(0, &reply, &mut self.unsent, &mut self.card, None).unwrap();
                     }
                 }
                 Step::Wait(_) => panic!("the gate did not answer"),
@@ -208,12 +232,12 @@ fn receiving() {
     c.connect(ALL);
     c.end();
 
-    let mut c = Case::new(t, "続きは同じファイルに書き、Vault で変わっていたら別名にする");
+    let mut c = Case::new(t, "続きは同じファイルに書き、保存先で変わっていたら別名にする");
     c.write("a.md", "一");
     c.connect(ALL);
     c.write("a.md", "一二");
     c.connect(ALL);
-    c.vault_edit("a.md", "Obsidian で書いた");
+    c.vault_edit("a.md", "ほかのアプリ で書いた");
     c.write("a.md", "一二三");
     c.connect(ALL);
     c.restart();
@@ -244,7 +268,7 @@ fn receiving() {
     let mut c = Case::new(t, "知らせが届かず送り直されても、2 回は保存しない");
     c.write("a.md", "一");
     c.connect(3);
-    c.vault_edit("a.md", "一と、Obsidian で書いた続き");
+    c.vault_edit("a.md", "一と、ほかのアプリ で書いた続き");
     c.restart();
     c.connect(ALL);
     c.end();
@@ -297,7 +321,7 @@ fn receiving() {
     }
     c.end();
 
-    let mut c = Case::new(t, "Vault に書けなければ断り、書けるようになったら保存する");
+    let mut c = Case::new(t, "保存先に書けなければ断り、書けるようになったら保存する");
     c.write("a.md", "一");
     c.trace.line("vault-off");
     c.vault.cut_power_after(0, false);
@@ -321,10 +345,10 @@ fn receiving() {
     c.connect(ALL);
     c.end();
 
-    let mut c = Case::new(t, "Vault で書き換えられていたら消さず、残っていると知らせる");
+    let mut c = Case::new(t, "保存先で書き換えられていたら消さず、残っていると知らせる");
     c.write("a.md", "一");
     c.connect(ALL);
-    c.vault_edit("a.md", "Obsidian で書いた");
+    c.vault_edit("a.md", "ほかのアプリ で書いた");
     c.rename("a.md", ".trash/a.md");
     c.connect(ALL);
     c.write("b.md", "二");
@@ -343,8 +367,71 @@ fn receiving() {
     c.send(&encode(&Message::Data { id, offset: 0, payload: &data }));
     c.end();
 
+    let mut c = Case::new(t, "保存先で増えたもの、変わったもの、消えたものを、この順に渡す");
+    for path in ["a.md", "b.md", "c.txt"] {
+        c.write(path, path);
+    }
+    c.connect(ALL);
+    c.vault_edit("a.md", "書き換えた");
+    c.vault_edit("d.md", &"長い原稿。\n".repeat(200));
+    c.trace.line("delete b.md");
+    c.vault.delete("b.md");
+    c.connect(ALL);
+    c.restart();
+    c.connect(ALL);
+    c.end();
+
+    let mut c = Case::new(t, "渡しても受け取られなかったものは、もう一度渡す");
+    c.vault_edit("a.md", "一");
+    c.connect(5);
+    c.restart();
+    c.connect(ALL);
+    c.trace.line("delete a.md");
+    c.vault.delete("a.md");
+    c.vault_edit("b.md", "二");
+    c.connect(ALL);
+    c.end();
+
+    let mut c = Case::new(t, "渡さないもの: フォルダの中、`.` で始まるもの、文章でないもの");
+    for path in ["日記/a.md", ".a.md", "a.jpg", "拡張子なし", "a?.md", ".md", "A.TXT"] {
+        c.vault_edit(path, path);
+    }
+    c.connect(ALL);
+    c.end();
+
+    let mut c = Case::new(t, "保存先が空になったら、消えたとは伝えない");
+    c.write("a.md", "一");
+    c.connect(ALL);
+    c.trace.line("delete a.md");
+    c.vault.delete("a.md");
+    c.connect(ALL);
+    c.end();
+
+    let mut c = Case::new(t, "多ければ、調べている途中だと答える");
+    for i in 0..40 {
+        c.write(&format!("{i}.md"), "x");
+    }
+    c.connect(ALL);
+    c.connect(ALL);
+    c.end();
+
+    let mut c = Case::new(t, "知らない相手や知らないものへの問い合わせ");
+    c.vault_edit("a.md", "一");
+    c.send(&encode(&Message::Next { card: 0, restart: true }));
+    c.send(&encode(&Message::Fetch { id: 1, offset: 0, len: 100 }));
+    c.send(&encode(&Message::Took { id: 1, stored: true }));
+    c.send(&encode(&Message::Next { card: 7, restart: false }));
+    c.send(&encode(&Message::Next { card: 7, restart: false }));
+    c.trace.line("vault-off");
+    c.vault.cut_power_after(0, false);
+    c.send(&encode(&Message::Next { card: 7, restart: true }));
+    c.trace.line("vault-on");
+    c.vault.restore_power();
+    c.send(&encode(&Message::Next { card: 8, restart: false }));
+    c.end();
+
     let mut c = Case::new(t, "版の違う相手にも時刻を返す");
-    c.send(&tampered(&Message::Hello, |d| d[0] = 2));
+    c.send(&tampered(&Message::Nothing, |d| d[0] = 1));
     c.end();
 
     check("receiving.txt", &trace.text);

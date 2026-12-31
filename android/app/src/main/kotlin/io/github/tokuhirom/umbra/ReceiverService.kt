@@ -27,7 +27,7 @@ import umbra.gate.Gate
 import umbra.gate.Message
 import umbra.gate.Reason
 
-/** 画面を閉じていても原稿を受け取る。 */
+/** 画面を閉じていても、PicoCalc からの同期に応じる。 */
 class ReceiverService : Service() {
     private lateinit var settings: Settings
     private lateinit var thread: HandlerThread
@@ -55,7 +55,7 @@ class ReceiverService : Service() {
         }
         startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         worker.post {
-            // 受け取っている途中かもしれないので、変わっていなければそのまま続ける
+            // 同期の途中かもしれないので、変わっていなければそのまま続ける
             if (ble == null || vault != settings.vault) restart()
         }
         return START_STICKY
@@ -84,21 +84,21 @@ class ReceiverService : Service() {
         ble = null
         gate = null
         vault = settings.vault
-        val folder = vault ?: return show("保存先のフォルダを選んでください")
+        val folder = vault ?: return show("フォルダを選んでください")
         val opened =
             try {
-                // 前に受け取った記録は、保存先ごとに分ける
+                // 前にそろえた内容の記録は、フォルダごとに分ける
                 val private = filesDir.resolve("gate/${folder.toString().hashCode().toUInt()}")
-                Gate(VaultFiles(contentResolver, folder), DirectoryFiles(private), ::onWritten)
+                Gate(VaultFiles(contentResolver, folder), DirectoryFiles(private), ::onWritten, ::onTaken)
             } catch (e: IOException) {
                 Log.e(TAG, "cannot start", e)
-                return show("受け取る準備ができません")
+                return show("同期の準備ができません")
             }
         gate = opened
         try {
             opened.recover()
         } catch (e: IOException) {
-            // 次に受け取るときにも試す
+            // 次に同期するときにも試す
             Log.w(TAG, "cannot recover", e)
         }
         if (getSystemService(BluetoothManager::class.java).adapter?.isEnabled != true) {
@@ -113,7 +113,12 @@ class ReceiverService : Service() {
 
     private fun onWritten(path: String) {
         Log.i(TAG, "wrote $path")
-        settings.remember(path)
+        settings.remember("PicoCalc から: $path")
+    }
+
+    private fun onTaken(path: String) {
+        Log.i(TAG, "gave $path")
+        settings.remember("PicoCalc へ: $path")
     }
 
     private val listener =
@@ -138,10 +143,10 @@ class ReceiverService : Service() {
             override fun onWrite(data: ByteArray): ByteArray? {
                 val answer = gate?.receive(data, ::now)
                 if (answer is Message.Refused) {
-                    problem = if (answer.reason == Reason.STORAGE) "保存できません。フォルダを選び直してください" else "受け取れない原稿がありました"
+                    problem = if (answer.reason == Reason.STORAGE) "フォルダを読み書きできません。選び直してください" else "受け取れない原稿がありました"
                     problem?.let(::show)
-                } else if (answer is Message.Saved) {
-                    // 受け取った原稿の一覧を描き直す
+                } else if (answer is Message.Saved || answer is Message.Noted) {
+                    // 最近の変更の一覧を描き直す
                     show(state)
                 }
                 return answer?.encode()
@@ -150,16 +155,16 @@ class ReceiverService : Service() {
 
     private fun now(): Message.Time {
         val millis = System.currentTimeMillis()
-        return Message.Time(millis / 1000, (TimeZone.getDefault().getOffset(millis) / 60_000).toShort())
+        return Message.Time(0, millis / 1000, (TimeZone.getDefault().getOffset(millis) / 60_000).toShort())
     }
 
     private fun notification(): Notification {
-        val channel = NotificationChannel("receiver", "受信", NotificationManager.IMPORTANCE_LOW)
+        val channel = NotificationChannel("receiver", "同期", NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, channel.id)
             .setSmallIcon(R.drawable.icon)
-            .setContentTitle("PicoCalc の原稿を受け取れます")
+            .setContentTitle("PicoCalc と同期できます")
             .setContentIntent(open)
             .setOngoing(true)
             .build()
@@ -176,7 +181,7 @@ class ReceiverService : Service() {
         var state = "止まっています"
             private set
 
-        /** [state] か、受け取った記録が変わったときに呼ぶ。主スレッドだけが触る。 */
+        /** [state] か、最近の変更が変わったときに呼ぶ。主スレッドだけが触る。 */
         var onChange: (() -> Unit)? = null
 
         private fun show(text: String) {

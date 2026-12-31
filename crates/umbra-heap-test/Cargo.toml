@@ -11,6 +11,7 @@ unsafe_code = "deny"
 
 [dev-dependencies]
 umbra-files.workspace = true
+umbra-gate.workspace = true
 umbra-hal.workspace = true
 umbra-ime.workspace = true
 umbra-sim.workspace = true

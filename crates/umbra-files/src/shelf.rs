@@ -293,6 +293,24 @@ impl<S: Storage> Shelf<S> {
         Ok(())
     }
 
+    /// 開いているファイルを、カーソルの位置を変えずに読み直す。読めなければ、名前のない文章になる。
+    pub fn reload(&mut self, editor: &mut Editor) -> bool {
+        let cursor = editor.cursor();
+        let Some(current) = self.current.take() else { return false };
+        let loaded = self.load(&current.path, editor).is_ok();
+        if loaded {
+            editor.set_cursor(cursor);
+        }
+        loaded
+    }
+
+    /// `path` が、ほかの操作でなくなった。
+    pub fn forget(&mut self, path: &str) {
+        self.current.take_if(|current| current.path.to_lowercase() == path.to_lowercase());
+        self.recent.retain(|r| r.0 != path);
+        self.write_recent();
+    }
+
     /// 開いているファイルを移しても、ほかで書き換えられたと間違えないようにする。
     fn relocate(&mut self, from: &str, to: &str) -> Result<bool, S::Error> {
         let before = self.storage.stat(from)?;

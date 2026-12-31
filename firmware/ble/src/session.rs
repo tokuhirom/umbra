@@ -280,7 +280,7 @@ fn uuid(value: u128) -> Uuid {
     Uuid::new_long(value.to_le_bytes())
 }
 
-/// 受信アプリの広告を探す。
+/// 同期アプリの広告を探す。
 #[derive(Default)]
 struct Finder {
     known: Option<Identity>,
@@ -317,7 +317,7 @@ impl EventHandler for Finder {
     }
 }
 
-/// 広告に、受信アプリの印があるか。
+/// 広告に、同期アプリの印があるか。
 fn offers_service(mut data: &[u8]) -> bool {
     while let [len, rest @ ..] = data
         && let Some((field, rest)) = rest.split_at_checked((*len).into())

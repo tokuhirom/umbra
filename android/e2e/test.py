@@ -1,4 +1,4 @@
-"""使う人と同じように画面を操作し、PicoCalc の役のシミュレータから原稿を送る。run.sh から呼ぶ。"""
+"""使う人と同じように画面を操作し、PicoCalc の役のシミュレータと同期する。run.sh から呼ぶ。"""
 
 import pathlib
 import re
@@ -113,7 +113,7 @@ def sync(keys, link_options="", ok=True):
 
 
 def check_radio():
-    """仮想の BLE が止まっていたら、受信アプリの失敗と区別して終わる。
+    """仮想の BLE が止まっていたら、同期アプリの失敗と区別して終わる。
 
     エミュレータの Bluetooth に何も届かなくなることがある。そのときは、相手が切った後も Android は切れたことを知らない。
     """
@@ -127,6 +127,17 @@ def check_radio():
 def vault():
     names = read("find . -type f").split("\n")
     return {name[2:]: read(f"cat '{name}'") for name in names if name}
+
+
+def write(name, text):
+    adb("exec-in", f"cat > '{VAULT}/{name}'", data=text.encode())
+
+
+def expect_card(files):
+    paths = (path for path in CARD.rglob("*") if path.is_file())
+    actual = {str(path.relative_to(CARD)): path.read_text() for path in paths}
+    actual = {name: text for name, text in actual.items() if not name.startswith(".umbra/")}
+    assert actual == files, f"\nexpected {summary(files)}\nactual   {summary(actual)}"
 
 
 def read(command):
@@ -193,7 +204,7 @@ def run():
     shell("logcat -c")
     shell(f"am start -W -n {APP}/.MainActivity")
     # 前の確認が消えないうちに、次のつもりで押さないようにする
-    tap("受け取る", then="nearby devices")
+    tap("同期する", then="nearby devices")
     tap("Allow", beside="nearby devices")
     tap("Allow", beside="notifications")
     tap("Use this folder")
@@ -208,11 +219,28 @@ def run():
     sync("<end>- - ")
     expect({"無題.md": "私の名前- - "})
 
-    step("スマホで書き換えたものは残す")
-    adb("exec-in", f"cat > {VAULT}/無題.md", data="スマホで書いた".encode())
+    step("スマホで足したものと消したものが、カードに届く")
+    write("メモ.txt", "新しいメモ")
+    sync("")
+    expect_card({"無題.md": "私の名前- - ", "メモ.txt": "新しいメモ"})
+    shell(f"rm '{VAULT}/メモ.txt'")
+    sync("")
+    expect({"無題.md": "私の名前- - "})
+    expect_card({"無題.md": "私の名前- - ", ".trash/メモ.txt": "新しいメモ"})
+
+    step("両方で書き換えたら、どちらにも両方が残る")
+    write("無題.md", "スマホで書いた")
     sync("<end>- ")
     conflict = {"無題.md": "スマホで書いた", "無題 (PicoCalc).md": "私の名前- - - "}
     expect(conflict)
+    expect_card(conflict | {".trash/メモ.txt": "新しいメモ"})
+
+    step("スマホで書き換えたものが、カードに届く")
+    write("無題.md", "スマホで書き足した")
+    sync("")
+    conflict |= {"無題.md": "スマホで書き足した"}
+    expect(conflict)
+    expect_card(conflict | {".trash/メモ.txt": "新しいメモ"})
 
     step("名前を変えると新しい名前で届き、前の名前のものは .trash に移る")
     sync("<esc>nb<enter><enter>- ")
@@ -239,18 +267,18 @@ def run():
     pair("- ")
     assert vault()["日記/長い.md"].startswith("わがはい- 輩は猫"), summary(vault())
 
-    step("アプリを更新しても受け取り続ける")
+    step("アプリを更新しても同期できる")
     shell("logcat -c")
     adb("install", "-r", APK)
     wait_for("advertising", is_waiting)
     sync("- ")
     assert vault()["日記/長い.md"].startswith("わがはい- - 輩は猫"), summary(vault())
 
-    step("受け取りを止める")
+    step("同期を止める")
     shell(f"am start -W -n {APP}/.MainActivity")
     nodes = screen()
     assert any("日記/長い.md" in n.get("text", "") for n in nodes), [n.get("text") for n in nodes]
-    tap("受け取る")
+    tap("同期する")
     wait_for("the service to stop", lambda: "state: 止まっています" in log())
     sync("", ok=False)
     print("\nOK")

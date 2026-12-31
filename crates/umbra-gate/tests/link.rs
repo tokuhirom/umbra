@@ -6,7 +6,7 @@ mod common;
 
 use common::{Disk, PowerLoss, Trace, escape};
 use umbra_gate::Gate;
-use umbra_sync::{End, Event, MIN_WRITE_LEN, Message, Step, Unsent, Uplink};
+use umbra_sync::{End, Event, Message, Session, Step, Unsent};
 
 const NOW: u64 = 1_798_630_000;
 const OFFSET: i16 = 540;
@@ -96,6 +96,8 @@ struct World {
     now: u64,
     texts: u64,
     trace: Trace,
+    /// 保存していない変更がある原稿。
+    editing: Option<String>,
 }
 
 /// 1 回の接続で起きたこと。
@@ -109,14 +111,18 @@ struct Report {
 
 impl World {
     fn new() -> Self {
+        let (card, vault) = (Disk::default(), Disk::default());
+        card.set_peer(&vault);
+        vault.set_peer(&card);
         Self {
-            card: Disk::default(),
-            vault: Disk::default(),
+            card,
+            vault,
             private: Disk::default(),
             unsent: Unsent::default(),
             now: 0,
             texts: 0,
             trace: Trace::default(),
+            editing: None,
         }
     }
 
@@ -159,7 +165,7 @@ impl World {
         self.write(path, &text)
     }
 
-    /// Obsidian で、いまあるファイルか新しいファイルを書き換える。ときどき消す。
+    /// ほかのアプリ で、いまあるファイルか新しいファイルを書き換える。ときどき消す。
     fn edit_in_vault(&mut self, random: &mut Random) {
         let mut paths: Vec<String> = self.vault.files().into_iter().map(|f| f.0).collect();
         paths.extend(["無題.md".into(), "無題 (PicoCalc).md".into()]);
@@ -168,7 +174,7 @@ impl World {
             self.vault.delete(&path);
             self.trace.line(&format!("delete {path}"));
         } else {
-            let text = self.unique_text("obsidian", random);
+            let text = self.unique_text("phone", random);
             self.vault.write_by_user(&path, &text);
             self.trace.line(&format!("write {path}\t{}", escape(&text)));
         }
@@ -187,6 +193,10 @@ impl World {
 
     /// 送るものがないと言っている原稿は、相手に届いている。
     fn check_sent_means_saved(&self) {
+        // カードにもとからある原稿を、まだ加え終えていない
+        if self.card.get(".umbra/card").is_some_and(|card| card.contains(&b'\t')) {
+            return;
+        }
         let journal = self.card.get(".umbra/unsent").unwrap_or_default();
         let journal = String::from_utf8(journal).unwrap();
         for (path, text) in self.card.files() {
@@ -202,7 +212,7 @@ impl World {
             let disk = [&self.card, &self.vault, &self.private][random.below(3) as usize];
             disk.cut_power_after(1 + random.below(8) as u32, random.chance(500));
         }
-        let mut uplink = Uplink::new();
+        let mut session = Session::new();
         let (mut up, mut down) = (Pipe::default(), Pipe::default());
         let mut report = Report::default();
         let mut out = vec![0; max_len];
@@ -224,9 +234,9 @@ impl World {
                 let reply = gate.receive(&data, unix, OFFSET);
                 self.trace.exchange(&data, unix, OFFSET, reply);
                 if let Some(reply) = reply {
-                    let mut buf = [0; 64];
+                    let mut buf = [0; 512];
                     let len = reply.encode(&mut buf).unwrap();
-                    assert!(len <= MIN_WRITE_LEN);
+                    assert!(len <= max_len);
                     down.send(self.now, &buf[..len], faults, random);
                 }
                 // アプリが落ちたら接続も切れる
@@ -236,7 +246,13 @@ impl World {
                 continue;
             }
             if let Some(data) = down.receive(self.now) {
-                match uplink.receive(self.now, &data, &mut self.unsent, &mut self.card) {
+                match session.receive(
+                    self.now,
+                    &data,
+                    &mut self.unsent,
+                    &mut self.card,
+                    self.editing.as_deref(),
+                ) {
                     Ok(event) => report.events.extend(event),
                     Err(PowerLoss) => {
                         self.reboot_pico();
@@ -246,7 +262,7 @@ impl World {
                 self.check_sent_means_saved();
                 continue;
             }
-            match uplink.poll(self.now, &mut self.unsent, &mut self.card, &mut out) {
+            match session.poll(self.now, &mut self.unsent, &mut self.card, &mut out) {
                 Ok(Step::Send(len)) => {
                     report.sent += len;
                     up.send(self.now, &out[..len], faults, random);
@@ -280,7 +296,7 @@ fn storm(faults: Faults, check: impl Fn(&World)) {
             let seed = seed.parse().unwrap();
             seed..seed + 1
         }
-        Err(_) => 0..1500,
+        Err(_) => 0..std::env::var("UMBRA_SEEDS").map_or(1500, |n| n.parse().unwrap()),
     };
     for seed in seeds {
         let run = std::panic::AssertUnwindSafe(|| {
@@ -331,13 +347,17 @@ fn every_manuscript_arrives_exactly_once() {
     storm(NOISE, |world| assert_eq!(world.vault.files(), world.card.files()));
 }
 
-/// Obsidian でも書き換えていると、別名が増えることはあるが、どちらの文章も消えない。
+/// ほかのアプリ でも書き換えていると、別名が増えることはあるが、どちらの文章も消えない。
 /// Vault 側の文章が上書きされていないことは `Disk` が確かめる。
 #[test]
 fn edits_on_both_sides_survive() {
     storm(Faults { vault_edit: 5, ..NOISE }, |world| {
         for (path, text) in world.card.files() {
             assert!(world.vault.has_seen(&text), "{path}");
+        }
+        // 直下が空になったときは、カードのほうを消さずに残す
+        if !world.vault.top_files().is_empty() {
+            assert_eq!(world.vault.top_files(), world.card.top_files());
         }
     });
 }
@@ -369,7 +389,7 @@ fn a_connection_without_manuscripts_only_sets_the_clock() {
     let mut world = World::new();
     let report = world.connect_cleanly();
     let time = Event::Time { unix: NOW, utc_offset_minutes: OFFSET };
-    assert_eq!(report, Report { end: Some(End::Finished), events: vec![time], sent: 6 });
+    assert_eq!(report, Report { end: Some(End::Finished), events: vec![time], sent: 43 });
     assert!(world.vault.files().is_empty());
 }
 
@@ -417,8 +437,8 @@ fn continues_from_where_it_was_cut() {
 fn a_lost_reply_is_not_a_conflict() {
     let mut world = World::new();
     world.write("a.md", b"one").unwrap();
-    // 保存の直後に、知らせを受け取る PicoCalc のカードが抜ける。1 回目は `may_arrive` の記録
-    world.card.cut_power_after(2, false);
+    // 保存の直後に、知らせを受け取る PicoCalc のカードが抜ける。先の 3 回は、カードの番号と `may_arrive` の記録
+    world.card.cut_power_after(4, false);
     world.connect_cleanly();
     world.reboot_pico();
     assert_eq!(world.vault.get("a.md").unwrap(), b"one");
@@ -430,12 +450,12 @@ fn a_lost_reply_is_not_a_conflict() {
     assert_eq!(world.vault.files(), [("a.md".into(), b"one two".to_vec())]);
 }
 
-/// 知らせだけが届かなかった原稿を Obsidian で書き足しても、送り直しで別名を作らない。
+/// 知らせだけが届かなかった原稿を ほかのアプリ で書き足しても、送り直しで別名を作らない。
 #[test]
 fn a_repeated_offer_does_not_make_a_copy() {
     let mut world = World::new();
     world.write("a.md", b"one").unwrap();
-    world.card.cut_power_after(2, false);
+    world.card.cut_power_after(4, false);
     world.connect_cleanly();
     world.reboot_pico();
     world.vault.write_by_user("a.md", b"one, edited");
@@ -484,6 +504,8 @@ fn a_new_card_does_not_replace_the_old_manuscript() {
     world.write("無題.md", b"old card").unwrap();
     world.connect_cleanly();
     world.card = Disk::default();
+    world.card.set_peer(&world.vault);
+    world.vault.set_peer(&world.card);
     world.unsent = Unsent::default();
     world.write("無題.md", b"new card").unwrap();
     world.connect_cleanly();
@@ -503,7 +525,7 @@ fn renames_and_deletions_reach_the_vault() {
     world.reboot_pico();
     let report = world.connect_cleanly();
     let deleted = Event::Deleted { kept: false };
-    assert_eq!(report.events[1..], [Event::Saved { renamed: false }, deleted, deleted]);
+    assert_eq!(report.events[1..], [Event::Saved { renamed: false }, deleted.clone(), deleted]);
     assert!(world.unsent.is_empty());
     assert_eq!(
         world.vault.all_files(),
@@ -523,19 +545,19 @@ fn renames_and_deletions_reach_the_vault() {
     assert_eq!(world.vault.get(".trash/b 2.md").unwrap(), b"two again");
 }
 
-/// Obsidian で書き換えたものは、PicoCalc で消しても残る。別名で届いたほうは消える。
+/// ほかのアプリ で書き換えたものは、PicoCalc で消しても残る。別名で届いたほうは消える。
 #[test]
 fn a_deletion_keeps_what_was_written_in_the_vault() {
     let mut world = World::new();
-    world.write("a.md", b"one").unwrap();
+    world.write("日記/a.md", b"one").unwrap();
     world.connect_cleanly();
-    world.vault.write_by_user("a.md", b"edited");
-    world.write("a.md", b"one two").unwrap();
+    world.vault.write_by_user("日記/a.md", b"edited");
+    world.write("日記/a.md", b"one two").unwrap();
     world.connect_cleanly();
-    world.rename("a.md", ".trash/a.md").unwrap();
+    world.rename("日記/a.md", ".trash/日記/a.md").unwrap();
     let report = world.connect_cleanly();
     assert_eq!(report.events[1..], [Event::Deleted { kept: true }]);
-    assert_eq!(world.vault.files(), [("a.md".into(), b"edited".to_vec())]);
+    assert_eq!(world.vault.files(), [("日記/a.md".into(), b"edited".to_vec())]);
 }
 
 /// 一度も送っていない原稿は、名前を変えても消しても、相手に知らせることがない。
@@ -624,18 +646,20 @@ fn an_undone_edit_is_not_sent() {
 #[test]
 fn another_version_is_noticed_on_both_sides() {
     let mut other = [0; 32];
-    let len = Message::Hello.encode(&mut other).unwrap();
-    other[0] = 2;
+    let len = Message::Hello { card: 1 }.encode(&mut other).unwrap();
+    other[0] = 1;
     let crc = umbra_sync::crc32(&[&other[..len - 4]]);
     other[len - 4..len].copy_from_slice(&crc.to_le_bytes());
 
     let mut world = World::new();
-    let reply = world.open_gate().receive(&other[..len], NOW, OFFSET);
+    let mut gate = world.open_gate();
+    let reply = gate.receive(&other[..len], NOW, OFFSET);
     assert!(matches!(reply, Some(Message::Time { .. })));
-    let mut uplink = Uplink::new();
+    let mut session = Session::new();
     let (unsent, card) = (&mut world.unsent, &mut world.card);
-    uplink.receive(0, &other[..len], unsent, card).unwrap();
-    assert_eq!(uplink.poll(0, unsent, card, &mut [0; 20]), Ok(Step::End(End::Incompatible)));
+    session.poll(0, unsent, card, &mut [0; 20]).unwrap();
+    session.receive(0, &other[..len], unsent, card, None).unwrap();
+    assert_eq!(session.poll(0, unsent, card, &mut [0; 20]), Ok(Step::End(End::Incompatible)));
 }
 
 #[test]
@@ -650,11 +674,187 @@ fn paths_outside_the_vault_are_refused() {
         let mut buf = [0; 256];
         let mut send = |m: Message| {
             let len = m.encode(&mut buf).unwrap();
-            gate.receive(&buf[..len], NOW, OFFSET)
+            gate.receive(&buf[..len], NOW, OFFSET).map(|reply| match reply {
+                Message::Refused { reason, .. } => Some(reason),
+                _ => None,
+            })
         };
         send(Message::Offer { id, total: head.len() as u32 });
         let reply = send(Message::Data { id, offset: 0, payload: &head });
-        assert_eq!(reply, Some(Message::Refused { id, reason: umbra_sync::Reason::Path }));
+        assert_eq!(reply, Some(Some(umbra_sync::Reason::Path)));
     }
     assert!(world.vault.files().is_empty());
+}
+
+fn text(path: &str, text: &str) -> (String, Vec<u8>) {
+    (path.into(), text.into())
+}
+
+/// 初めての同期で、両側にもとからあるものがそろう。
+#[test]
+fn the_first_sync_merges_both_sides() {
+    let mut world = World::new();
+    world.card.write_by_user("same.md", b"same");
+    world.card.write_by_user("both.md", b"card");
+    world.card.write_by_user("card.txt", b"card only");
+    world.vault.write_by_user("same.md", b"same");
+    world.vault.write_by_user("both.md", b"phone");
+    world.vault.write_by_user("phone.md", "長い原稿。".repeat(6000).as_bytes());
+    let report = world.connect_cleanly();
+    assert_eq!(report.end, Some(End::Finished));
+    assert!(world.unsent.is_empty());
+    assert_eq!(world.vault.files(), world.card.files());
+    assert_eq!(world.card.get("both.md").unwrap(), b"phone");
+    assert_eq!(world.card.get("both (PicoCalc).md").unwrap(), b"card");
+    assert_eq!(world.card.files().len(), 5);
+
+    // 変わっていなければ、何もやりとりしない
+    let report = world.connect_cleanly();
+    assert_eq!((report.events.len(), report.sent), (1, 29));
+}
+
+/// カードにもとからある原稿は、少しずつ加えて全部送る。
+#[test]
+fn many_old_manuscripts_are_all_sent() {
+    let mut world = World::new();
+    for i in 0..120 {
+        world.card.write_by_user(&format!("{i}.md"), format!("card {i}").as_bytes());
+        world.vault.write_by_user(&format!("p{i}.md"), format!("phone {i}").as_bytes());
+    }
+    world.connect_cleanly();
+    assert_eq!(world.card.files().len(), 240);
+    assert_eq!(world.vault.files(), world.card.files());
+}
+
+#[test]
+fn edits_renames_and_deletions_on_the_phone_reach_the_card() {
+    let mut world = World::new();
+    for path in ["a.md", "b.md", "c.md"] {
+        world.write(path, path.as_bytes()).unwrap();
+    }
+    world.connect_cleanly();
+    world.vault.write_by_user("a.md", b"edited");
+    world.vault.delete("b.md");
+    world.vault.write_by_user("B2.md", b"b.md");
+    let report = world.connect_cleanly();
+    assert_eq!(
+        report.events[1..],
+        [
+            Event::Received("B2.md".into()),
+            Event::Received("a.md".into()),
+            Event::Removed("b.md".into())
+        ]
+    );
+    assert_eq!(
+        world.card.files(),
+        [text("B2.md", "b.md"), text("a.md", "edited"), text("c.md", "c.md")]
+    );
+    assert_eq!(world.card.get(".trash/b.md").unwrap(), b"b.md");
+
+    // 受け取った原稿に書き足すと、同じファイルに戻る
+    world.write("a.md", b"edited more").unwrap();
+    world.connect_cleanly();
+    assert_eq!(world.vault.files(), world.card.files());
+}
+
+/// 両側で書き換えたら、どちらの機器でも同じ 2 つのファイルになる。
+#[test]
+fn a_conflict_ends_with_the_same_files_on_both_sides() {
+    let mut world = World::new();
+    world.write("a.md", b"one").unwrap();
+    world.connect_cleanly();
+    world.write("a.md", b"card").unwrap();
+    world.vault.write_by_user("a.md", b"phone");
+    world.connect_cleanly();
+    let files = [text("a (PicoCalc).md", "card"), text("a.md", "phone")];
+    assert_eq!((world.card.files(), world.vault.files()), (files.to_vec(), files.to_vec()));
+}
+
+/// 片方で消し、もう片方で書き換えたら、書き換えたほうを両側に残す。
+#[test]
+fn an_edit_wins_over_a_deletion() {
+    let mut world = World::new();
+    world.write("a.md", b"a").unwrap();
+    world.write("b.md", b"b").unwrap();
+    world.write("c.md", b"c").unwrap();
+    world.connect_cleanly();
+    world.vault.delete("a.md");
+    world.write("a.md", b"card").unwrap();
+    world.vault.write_by_user("b.md", b"phone");
+    world.rename("b.md", ".trash/b.md").unwrap();
+    world.connect_cleanly();
+    let files = [text("a.md", "card"), text("b.md", "phone"), text("c.md", "c")];
+    assert_eq!((world.card.files(), world.vault.files()), (files.to_vec(), files.to_vec()));
+}
+
+/// 保存先が見えなくなっただけかもしれないときは、カードの原稿を消さない。
+#[test]
+fn an_empty_folder_does_not_empty_the_card() {
+    let mut world = World::new();
+    world.write("a.md", b"a").unwrap();
+    world.write("b.md", b"b").unwrap();
+    world.connect_cleanly();
+    world.vault.delete("a.md");
+    world.vault.delete("b.md");
+    assert_eq!(world.connect_cleanly().events.len(), 1);
+    assert_eq!(world.card.files().len(), 2);
+}
+
+/// サブフォルダ、`.` で始まるもの、文章でないもの、大きすぎるものは受け取らない。
+#[test]
+fn only_texts_directly_in_the_folder_are_received() {
+    let mut world = World::new();
+    world.write("grown.md", b"small").unwrap();
+    world.connect_cleanly();
+    let huge = vec![b'a'; umbra_sync::MAX_BODY as usize + 1];
+    world.vault.write_by_user("grown.md", &huge);
+    world.vault.write_by_user("largest.md", &huge[1..]);
+    for path in ["日記/a.md", ".hidden.md", "photo.jpg", "a:b.md", ".md"] {
+        world.vault.write_by_user(path, path.as_bytes());
+    }
+    world.vault.write_by_user("sjis.txt", b"\x82\xa0");
+    world.connect_cleanly();
+    let files = [text("grown.md", "small"), ("largest.md".into(), huge[1..].to_vec())];
+    assert_eq!(world.card.files(), files);
+}
+
+/// 保存していない変更がある原稿は書き換えない。次の同期で両方を残す。
+#[test]
+fn a_manuscript_being_edited_is_left_alone() {
+    let mut world = World::new();
+    world.write("a.md", b"one").unwrap();
+    world.write("b.md", b"two").unwrap();
+    world.connect_cleanly();
+    world.vault.write_by_user("a.md", b"phone");
+    world.vault.write_by_user("b.md", b"phone b");
+    world.editing = Some("a.md".into());
+    let report = world.connect_cleanly();
+    assert_eq!(report.events[1..], [Event::Received("b.md".into())]);
+    world.editing = None;
+    world.write("a.md", b"one more").unwrap();
+    world.connect_cleanly();
+    assert_eq!(world.card.get("a.md").unwrap(), b"phone");
+    assert_eq!(world.card.get("a (PicoCalc).md").unwrap(), b"one more");
+    assert_eq!(world.vault.files(), world.card.files());
+}
+
+/// カードを入れ替えても、もう 1 枚のカードの記録と混ざらない。
+#[test]
+fn two_cards_keep_their_own_records() {
+    let mut world = World::new();
+    world.write("a.md", b"one").unwrap();
+    world.connect_cleanly();
+    let (first, unsent) = (world.card.clone(), std::mem::take(&mut world.unsent));
+    world.card = Disk::default();
+    world.card.set_peer(&world.vault);
+    world.now += 60_000;
+    world.connect_cleanly();
+    assert_eq!(world.card.files(), first.files());
+    // 2 枚目で消しても、1 枚目には「消した」として届く
+    world.write("b.md", b"two").unwrap();
+    world.rename("a.md", ".trash/a.md").unwrap();
+    world.connect_cleanly();
+    (world.card, world.unsent) = (first, unsent);
+    world.connect_cleanly();
+    assert_eq!(world.card.files(), [text("b.md", "two")]);
 }

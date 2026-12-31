@@ -12,7 +12,7 @@
     <application
         android:allowBackup="false"
         android:icon="@drawable/icon"
-        android:label="Umbra 受信"
+        android:label="Umbra 同期"
         android:theme="@android:style/Theme.DeviceDefault.DayNight">
         <activity
             android:name=".MainActivity"

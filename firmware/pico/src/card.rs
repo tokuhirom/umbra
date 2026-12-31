@@ -332,4 +332,8 @@ impl Storage for Card {
     fn rename(&mut self, from: &str, to: &str) -> Result<bool, Error> {
         self.with(|fat| fat.rename(from, to))
     }
+
+    fn replace_with(&mut self, from: &str, to: &str) -> Result<(), Error> {
+        self.with(|fat| fat.replace_with(from, to))
+    }
 }

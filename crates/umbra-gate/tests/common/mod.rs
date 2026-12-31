@@ -19,8 +19,9 @@ struct Inner {
     fuse: Option<u32>,
     /// 落ちる書き込みを、終わった後に落ちたことにするか。
     finish_last: bool,
-    /// 使う人が書いた内容。同期が消したら失敗にする。
+    /// 使う人が書いた内容。相手が受け取らないうちに同期が消したら失敗にする。
     protected: HashSet<Vec<u8>>,
+    peer: Option<Disk>,
     seen: HashSet<Vec<u8>>,
 }
 
@@ -28,7 +29,19 @@ struct Inner {
 #[derive(Clone, Default)]
 pub struct Disk(Rc<RefCell<Inner>>);
 
+impl Inner {
+    fn check_kept(&self, path: &str, data: &[u8]) {
+        let kept = self.peer.as_ref().is_some_and(|peer| peer.has_seen(data));
+        assert!(kept, "{path}: the sync removed what only this side has");
+    }
+}
+
 impl Disk {
+    /// 同期する相手。
+    pub fn set_peer(&self, peer: &Disk) {
+        self.0.borrow_mut().peer = Some(peer.clone());
+    }
+
     pub fn get(&self, path: &str) -> Option<Vec<u8>> {
         self.0.borrow().files.get(path).map(<[u8]>::to_vec)
     }
@@ -36,6 +49,11 @@ impl Disk {
     /// `.` で始まるフォルダを除いた (パス, 内容)。
     pub fn files(&self) -> Vec<(String, Vec<u8>)> {
         self.all_files().into_iter().filter(|(p, _)| !p.starts_with('.')).collect()
+    }
+
+    /// 直下のファイル。
+    pub fn top_files(&self) -> Vec<(String, Vec<u8>)> {
+        self.files().into_iter().filter(|(p, _)| !p.contains('/')).collect()
     }
 
     pub fn all_files(&self) -> Vec<(String, Vec<u8>)> {
@@ -130,11 +148,11 @@ impl Storage for Disk {
         let cut = Self::spend(inner)?;
         if cut != Some(false) {
             let data = data.concat();
-            if let Some(old) = inner.files.get(path) {
-                assert!(
-                    old == data || !inner.protected.contains(old),
-                    "{path}: overwrote what the user wrote"
-                );
+            if let Some(old) = inner.files.get(path)
+                && old != data
+                && inner.protected.contains(old)
+            {
+                inner.check_kept(path, old);
             }
             inner.seen.insert(data.clone());
             inner.files.put(path, data);
@@ -149,10 +167,29 @@ impl Storage for Disk {
         let mut moved = true;
         if cut != Some(false) {
             let data = inner.files.get(from).ok_or(PowerLoss)?;
-            assert!(!inner.protected.contains(data), "{from}: removed what the user wrote");
+            if inner.protected.contains(data) {
+                inner.check_kept(from, data);
+            }
             moved = inner.files.rename(from, to).unwrap();
         }
         if cut.is_some() { Err(PowerLoss) } else { Ok(moved) }
+    }
+
+    /// 落ちると、`from` だけを失うことがある。
+    fn replace_with(&mut self, from: &str, to: &str) -> Result<(), PowerLoss> {
+        let inner = &mut *self.0.borrow_mut();
+        let cut = Self::spend(inner)?;
+        if cut == Some(false) {
+            inner.files.remove(from);
+        } else {
+            let data = inner.files.get(from).ok_or(PowerLoss)?.to_vec();
+            if let Some(old) = inner.files.get(to).filter(|&old| old != data) {
+                inner.check_kept(to, old);
+            }
+            inner.seen.insert(data);
+            inner.files.replace_with(from, to).unwrap();
+        }
+        if cut.is_some() { Err(PowerLoss) } else { Ok(()) }
     }
 }
 
@@ -187,7 +224,7 @@ impl Trace {
         }
         self.line(&format!("> {}", hex(sent)));
         if let Some(reply) = reply {
-            let mut buf = [0; 64];
+            let mut buf = [0; 512];
             let len = reply.encode(&mut buf).unwrap();
             self.line(&format!("< {}", hex(&buf[..len])));
         }

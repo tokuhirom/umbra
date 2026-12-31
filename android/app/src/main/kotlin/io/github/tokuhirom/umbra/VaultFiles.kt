@@ -7,12 +7,13 @@ import android.provider.DocumentsContract.Document
 import java.io.FileOutputStream
 import java.io.IOException
 import umbra.gate.Files
+import umbra.gate.Entry as FileEntry
 
 /** 使う人が選んだフォルダ。Android の決まりで、ファイルを一度に置き換えることはできない。 */
 class VaultFiles(private val resolver: ContentResolver, private val tree: Uri) : Files {
-    private class Entry(val id: String, val name: String, val folder: Boolean)
+    private class Entry(val id: String, val name: String, val folder: Boolean, val size: Long?, val modified: Long?)
 
-    private val root = Entry(DocumentsContract.getTreeDocumentId(tree), "", folder = true)
+    private val root = Entry(DocumentsContract.getTreeDocumentId(tree), "", folder = true, size = null, modified = null)
 
     override fun read(path: String): ByteArray? = attempt {
         val file = find(path) ?: return null
@@ -33,6 +34,11 @@ class VaultFiles(private val resolver: ContentResolver, private val tree: Uri) :
                 fd.sync()
             }
         }
+    }
+
+    override fun list(): List<FileEntry> = attempt {
+        // 大きさを教えない保管場所では、読むまで分からない
+        list(root).filterNot { it.folder }.map { FileEntry(it.name, it.size ?: 0, it.modified.takeIf { _ -> it.size != null }) }
     }
 
     override fun append(path: String, data: ByteArray) = throw UnsupportedOperationException()
@@ -60,14 +66,25 @@ class VaultFiles(private val resolver: ContentResolver, private val tree: Uri) :
     private fun list(folder: Entry): List<Entry> {
         if (!folder.folder) throw IOException("${folder.name} is not a folder")
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, folder.id)
-        val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE)
+        val columns =
+            arrayOf(
+                Document.COLUMN_DOCUMENT_ID,
+                Document.COLUMN_DISPLAY_NAME,
+                Document.COLUMN_MIME_TYPE,
+                Document.COLUMN_SIZE,
+                Document.COLUMN_LAST_MODIFIED,
+            )
         val cursor = resolver.query(children, columns, null, null, null) ?: throw IOException("cannot list ${folder.name}")
         return cursor.use {
             // 一部しか返ってこないと、あるはずのファイルをないものと間違える
             if (it.extras.getBoolean(DocumentsContract.EXTRA_LOADING)) throw IOException("still loading")
             buildList {
                 while (it.moveToNext()) {
-                    add(Entry(it.getString(0), it.getString(1).orEmpty(), it.getString(2) == Document.MIME_TYPE_DIR))
+                    val folder = it.getString(2) == Document.MIME_TYPE_DIR
+                    val size = if (it.isNull(3)) null else it.getLong(3)
+                    // 0 は、分からないという意味で返されることがある
+                    val modified = if (it.isNull(4)) null else it.getLong(4).takeIf { time -> time > 0 }
+                    add(Entry(it.getString(0), it.getString(1).orEmpty(), folder, size, modified))
                 }
             }
         }

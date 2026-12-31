@@ -2,6 +2,14 @@ package umbra.gate
 
 import java.io.IOException
 
+/** 一覧に出るファイル。 */
+data class Entry(
+    val name: String,
+    val size: Long,
+    /** 書き換えると変わる値。分からなければ `null`。 */
+    val modified: Long?,
+)
+
 /** ファイルの置き場所。パスは `/` で区切る。どの操作も、できなければ [IOException] を投げる。 */
 interface Files {
     /** ファイルがなければ `null`。 */
@@ -16,6 +24,10 @@ interface Files {
      */
     @Throws(IOException::class)
     fun replace(path: String, data: ByteArray)
+
+    /** 直下にあるファイル。フォルダは入れない。 */
+    @Throws(IOException::class)
+    fun list(): List<Entry>
 
     @Throws(IOException::class)
     fun append(path: String, data: ByteArray)

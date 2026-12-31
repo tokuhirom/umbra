@@ -1,7 +1,8 @@
+use alloc::string::String;
 use core::time::Duration;
 
 use umbra_hal::{BleLink, Stat, Storage, Time};
-use umbra_sync::{End, Event, MIN_WRITE_LEN, Step, SyncState, Unsent, Uplink};
+use umbra_sync::{End, Event, MIN_WRITE_LEN, Session, Step, SyncState, Unsent};
 
 /// GATT の値の長さの上限。
 const MAX_WRITE_LEN: usize = 512;
@@ -82,39 +83,59 @@ impl<S: Storage> Storage for Tracked<S> {
         }
         self.storage.rename(from, to)
     }
+
+    fn replace_with(&mut self, from: &str, to: &str) -> Result<(), S::Error> {
+        self.mark(to);
+        self.storage.replace_with(from, to)
+    }
 }
 
 /// 1 回の同期。
-struct Session {
-    uplink: Uplink,
+struct Progress {
+    session: Session,
     connected: bool,
     renamed: bool,
     /// 消したものが、相手側では書き換えられていて残った。
     kept: bool,
     refused: bool,
+    /// カードの原稿を書き換えたか、ゴミ箱に移した。
+    received: bool,
+}
+
+/// カードの原稿が、同期で変わった。
+pub(crate) enum Change {
+    Received(String),
+    Removed(String),
 }
 
 /// 同期の始まりから終わりまで。
 #[derive(Default)]
 pub(crate) struct Outgoing {
-    session: Option<Session>,
+    progress: Option<Progress>,
     /// 最後の同期が失敗したか。
     pub failed: bool,
     /// 相手から受け取った時刻。
     pub time: Option<Time>,
     /// まだ画面に出していない結果。
     pub report: Option<&'static str>,
+    /// 画面にまだ反映していない変化。
+    pub change: Option<Change>,
 }
 
 impl Outgoing {
     pub fn start(&mut self) {
-        let uplink = Uplink::new();
-        self.session =
-            Some(Session { uplink, connected: false, renamed: false, kept: false, refused: false });
+        self.progress = Some(Progress {
+            session: Session::new(),
+            connected: false,
+            renamed: false,
+            kept: false,
+            refused: false,
+            received: false,
+        });
     }
 
     pub fn is_active(&self) -> bool {
-        self.session.is_some()
+        self.progress.is_some()
     }
 
     pub fn state<S: Storage>(&self, tracked: &Tracked<S>, modified: bool) -> SyncState {
@@ -128,8 +149,8 @@ impl Outgoing {
 
     /// つながらなかったか、途中で切れた。
     pub fn lost(&mut self) {
-        if let Some(session) = &self.session {
-            self.fail(if session.connected {
+        if let Some(progress) = &self.progress {
+            self.fail(if progress.connected {
                 "同期が途中で切れました"
             } else {
                 "スマホが見つかりません"
@@ -138,23 +159,26 @@ impl Outgoing {
     }
 
     pub fn fail(&mut self, report: &'static str) {
-        self.session = None;
+        self.progress = None;
         self.failed = true;
         self.report = Some(report);
     }
 
     /// いま送れるだけ送り、届いているものを受け取る。待たずに戻る。
+    ///
+    /// `editing` は、保存していない変更がある原稿。カードの原稿が変わったら `change` に入れ、すぐに戻る。
     pub fn pump<S: Storage, L: BleLink>(
         &mut self,
         now: Duration,
         tracked: &mut Tracked<S>,
         link: &mut L,
+        editing: Option<&str>,
     ) {
         let now = now.as_millis() as u64;
         let mut buf = [0; MAX_WRITE_LEN];
         for _ in 0..MAX_STEPS {
-            let Some(session) = &mut self.session else { return };
-            session.connected = true;
+            let Some(progress) = &mut self.progress else { return };
+            progress.connected = true;
             let Some((unsent, storage)) = tracked.unsent() else {
                 return self.fail("未送信の記録を読めません");
             };
@@ -163,14 +187,24 @@ impl Outgoing {
                 Err(_) => return self.lost(),
             };
             if let Some(len) = received {
-                match session.uplink.receive(now, &buf[..len], unsent, storage) {
+                match progress.session.receive(now, &buf[..len], unsent, storage, editing) {
                     Ok(None) => {}
                     Ok(Some(Event::Time { unix, utc_offset_minutes })) => {
                         self.time = Some(Time { unix, utc_offset_minutes });
                     }
-                    Ok(Some(Event::Saved { renamed })) => session.renamed |= renamed,
-                    Ok(Some(Event::Deleted { kept })) => session.kept |= kept,
-                    Ok(Some(Event::Refused(_))) => session.refused = true,
+                    Ok(Some(Event::Saved { renamed })) => progress.renamed |= renamed,
+                    Ok(Some(Event::Deleted { kept })) => progress.kept |= kept,
+                    Ok(Some(Event::Refused(_))) => progress.refused = true,
+                    Ok(Some(Event::Received(path))) => {
+                        progress.received = true;
+                        self.change = Some(Change::Received(path));
+                        return;
+                    }
+                    Ok(Some(Event::Removed(path))) => {
+                        progress.received = true;
+                        self.change = Some(Change::Removed(path));
+                        return;
+                    }
                     Err(_) => return self.fail("カードを読み書きできず、同期できません"),
                 }
                 continue;
@@ -182,7 +216,7 @@ impl Outgoing {
             if room < MIN_WRITE_LEN {
                 return self.lost();
             }
-            match session.uplink.poll(now, unsent, storage, &mut buf[..room]) {
+            match progress.session.poll(now, unsent, storage, &mut buf[..room]) {
                 Ok(Step::Send(len)) => {
                     if link.write(&buf[..len]).is_err() {
                         return self.lost();
@@ -193,21 +227,26 @@ impl Outgoing {
                 Ok(Step::End(End::Incompatible)) => {
                     return self.fail("スマホのアプリと版が合いません");
                 }
+                Ok(Step::End(End::Unreadable)) => {
+                    return self.fail("スマホのフォルダを読めません");
+                }
                 Ok(Step::End(End::Finished)) => {
-                    if session.refused {
+                    if progress.refused {
                         return self.fail("スマホに保存できない原稿がありました");
                     }
-                    self.report = Some(if session.renamed {
-                        "スマホ側と違うので、別の名前で送りました"
-                    } else if session.kept {
+                    self.report = Some(if progress.renamed {
+                        "両方で変わった原稿は、両方を残しました"
+                    } else if progress.kept {
                         "スマホで書き換えた原稿は残しました"
-                    } else if unsent.is_empty() {
-                        "同期しました"
-                    } else {
+                    } else if !unsent.is_empty() {
                         "続きは次の同期で送ります"
+                    } else if progress.received {
+                        "スマホの変更を受け取りました"
+                    } else {
+                        "同期しました"
                     });
                     self.failed = false;
-                    self.session = None;
+                    self.progress = None;
                 }
                 Err(_) => return self.fail("カードを読み書きできず、同期できません"),
             }

@@ -1,4 +1,4 @@
-//! 原稿を受け取って、選ばれたフォルダに保存する側の処理。
+//! 選ばれたフォルダを、PicoCalc のカードとそろえる側の処理。
 //!
 //! `no_std` + `alloc`。手順のテストで Android の役をし、Android アプリの処理が従う手本になる。
 //! 形式と手順は `docs/sync-protocol.md` にある。
@@ -6,14 +6,18 @@
 
 extern crate alloc;
 
+mod outgoing;
+
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use outgoing::Outgoing;
 use umbra_hal::Storage;
 use umbra_sync::{
-    DELETED, Digest, Error, Head, Message, REPORT_EVERY, Reason, digest_file, is_safe_path, sha256,
+    DELETED, Digest, Error, Head, Message, REPORT_EVERY, Reason, digest_file, is_safe_path,
+    is_same_name, sha256,
 };
 
 /// 受け取るデータの上限 (バイト)。
@@ -22,7 +26,7 @@ pub const MAX_TOTAL: u32 = 16 * 1024 * 1024;
 /// 受け取りかけのデータ。id(8) total(4) に続けて、届いた分を置く。
 const PARTIAL: &str = "partial";
 const PARTIAL_HEADER_LEN: usize = 12;
-/// 原稿ごとに、最後に保存したもの。新しい順で、1 行に `id<TAB>別名なら 1<TAB>パス`。
+/// 原稿ごとに、最後に保存したもの。新しい順で、1 行に `id<TAB>別名なら 1<TAB>SHA-256<TAB>パス`。
 const SAVED: &str = "saved";
 const MAX_SAVED: usize = 1000;
 /// 消したものを移す、保存先の中のフォルダ。
@@ -40,6 +44,7 @@ struct Partial {
 struct Saved {
     id: u64,
     renamed: bool,
+    digest: Digest,
     path: String,
 }
 
@@ -51,6 +56,7 @@ pub struct Gate<V, P> {
     private: P,
     partial: Option<Partial>,
     saved: Vec<Saved>,
+    outgoing: Outgoing,
 }
 
 enum Failure<E> {
@@ -85,15 +91,16 @@ where
         });
         let saved = read(&mut private, SAVED)?;
         let saved = saved.split(|&b| b == b'\n').filter_map(|line| {
-            let mut fields = core::str::from_utf8(line).ok()?.splitn(3, '\t');
+            let mut fields = core::str::from_utf8(line).ok()?.splitn(4, '\t');
             Some(Saved {
                 id: u64::from_str_radix(fields.next()?, 16).ok()?,
                 renamed: fields.next()? == "1",
+                digest: outgoing::parse_digest(fields.next()?)?,
                 path: fields.next()?.into(),
             })
         });
         let saved = saved.collect();
-        Ok(Self { vault, private, partial, saved })
+        Ok(Self { vault, private, partial, saved, outgoing: Outgoing::default() })
     }
 
     pub fn vault(&mut self) -> &mut V {
@@ -106,12 +113,27 @@ where
         data: &[u8],
         unix: u64,
         utc_offset_minutes: i16,
-    ) -> Option<Message<'static>> {
+    ) -> Option<Message<'_>> {
+        let unreadable = Message::Refused { id: 0, reason: Reason::Storage };
         match Message::decode(data) {
             // 版が違うときも返事をし、相手がこちらの版に気付けるようにする
-            Ok(Message::Hello) | Err(Error::UnsupportedVersion(_)) => {
-                Some(Message::Time { unix, utc_offset_minutes })
+            Err(Error::UnsupportedVersion(_)) => {
+                Some(Message::Time { card: 0, unix, utc_offset_minutes })
             }
+            Ok(Message::Hello { card }) => {
+                Some(match self.outgoing.meet(&mut self.private, card) {
+                    Ok(()) => Message::Time { card: card as u32, unix, utc_offset_minutes },
+                    Err(_) => unreadable,
+                })
+            }
+            Ok(Message::Next { card, restart }) if card != 0 => {
+                let Self { vault, private, outgoing, .. } = self;
+                Some(outgoing.next(vault, private, card, restart).unwrap_or(unreadable))
+            }
+            Ok(Message::Fetch { id, offset, len }) => {
+                Some(self.outgoing.fetch(&mut self.private, id, offset, len))
+            }
+            Ok(Message::Took { id, stored }) => Some(self.took(id, stored)),
             Ok(Message::Offer { id, total }) => self.offer(id, total),
             Ok(Message::Data { id, offset, payload }) => self.data(id, offset, payload),
             _ => None,
@@ -120,7 +142,12 @@ where
 
     fn offer(&mut self, id: u64, total: u32) -> Option<Message<'static>> {
         if let Some(saved) = self.saved.iter().find(|s| s.id == id) {
-            return Some(Message::Saved { id, renamed: saved.renamed });
+            // 前に保存したときは、どのカードのものか分からなかったかもしれない
+            let agreed = self.outgoing.agree(&mut self.private, &saved.path, saved.digest);
+            return Some(match agreed {
+                Ok(()) => Message::Saved { id, renamed: saved.renamed },
+                Err(_) => Message::Refused { id, reason: Reason::Storage },
+            });
         }
         if total > MAX_TOTAL {
             return Some(Message::Refused { id, reason: Reason::TooLarge });
@@ -199,16 +226,37 @@ where
             }
             target != head.path
         };
+        self.outgoing.agree(&mut self.private, head.path, head.digest)?;
         self.saved.retain(|s| s.path != head.path);
-        self.saved.insert(0, Saved { id, renamed, path: head.path.into() });
+        self.saved.insert(0, Saved { id, renamed, digest: head.digest, path: head.path.into() });
         self.saved.truncate(MAX_SAVED);
-        let lines: String = self
-            .saved
-            .iter()
-            .map(|s| format!("{:016x}\t{}\t{}\n", s.id, u8::from(s.renamed), s.path))
-            .collect();
-        self.private.replace(SAVED, &[lines.as_bytes()])?;
+        self.write_saved()?;
         Ok(renamed)
+    }
+
+    fn write_saved(&mut self) -> Result<(), E> {
+        let line = |s: &Saved| {
+            let digest = outgoing::hex(&s.digest);
+            format!("{:016x}\t{}\t{digest}\t{}\n", s.id, u8::from(s.renamed), s.path)
+        };
+        let lines: String = self.saved.iter().map(line).collect();
+        self.private.replace(SAVED, &[lines.as_bytes()])
+    }
+
+    /// 相手が受け取り終えた。
+    fn took(&mut self, id: u64, stored: bool) -> Message<'static> {
+        let Some((path, digest)) = self.outgoing.took(id) else { return Message::Noted { id } };
+        if !stored {
+            return Message::Noted { id };
+        }
+        // 同じ内容がまた同じ id で送られてきたときに、前に保存したからと受け取らずに済ませない
+        self.saved.retain(|s| !is_same_name(&s.path, &path));
+        let written =
+            self.write_saved().and_then(|()| self.outgoing.agree(&mut self.private, &path, digest));
+        match written {
+            Ok(()) => Message::Noted { id },
+            Err(_) => Message::Refused { id, reason: Reason::Storage },
+        }
     }
 
     /// 相手が知っている内容ならゴミ箱に移す。その名前のファイルが残っていれば真を返す。
@@ -235,7 +283,7 @@ where
 
     /// 保存する先と、すでに同じ内容かを返す。
     ///
-    /// 相手が知っている内容だけを上書きする。それ以外は 保存先で書いたものなので残し、別の名前にする。
+    /// 相手が知っている内容だけを上書きする。それ以外は保存先で書いたものなので残し、別の名前にする。
     fn choose_target(&mut self, head: &Head) -> Result<(String, bool), E> {
         let mut vacant = None;
         for number in 0.. {

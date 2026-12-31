@@ -86,4 +86,10 @@ impl Storage for LocalStorage {
         umbra_store_remove(from.as_ptr(), from.len());
         Ok(true)
     }
+
+    fn replace_with(&mut self, from: &str, to: &str) -> Result<(), Refused> {
+        self.replace(to, &[&get(from).ok_or(Refused)?])?;
+        umbra_store_remove(from.as_ptr(), from.len());
+        Ok(())
+    }
 }

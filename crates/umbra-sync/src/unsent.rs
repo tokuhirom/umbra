@@ -4,7 +4,7 @@ use core::fmt::Write;
 
 use umbra_hal::Storage;
 
-use crate::head::is_safe_path;
+use crate::head::{is_safe_path, is_same_name};
 use crate::sha256::{Digest, digest_file};
 
 const PATH: &str = ".umbra/unsent";
@@ -175,8 +175,7 @@ impl Unsent {
         // スマホは大文字と小文字を区別しない。別の原稿として扱うと、新しい名前で書いた後に、同じファイルを
         // 前の名前で消してしまう
         let same = |e: &Entry| {
-            let lower = |text: &str| text.chars().flat_map(char::to_lowercase).collect::<String>();
-            e.path == path || e.deleted && base.is_none() && lower(&e.path) == lower(path)
+            e.path == path || e.deleted && base.is_none() && is_same_name(&e.path, path)
         };
         match self.entries.iter_mut().find(|e| same(e)) {
             Some(entry) => {
@@ -190,6 +189,39 @@ impl Unsent {
                 ..Entry::default()
             }),
         }
+    }
+
+    /// カードにもとからある原稿を、相手に知らせるために加える。相手が何を持っているかは分からない。
+    pub(crate) fn announce<S: Storage>(
+        &mut self,
+        storage: &mut S,
+        paths: &[&str],
+    ) -> Result<(), S::Error> {
+        let before = self.entries.len();
+        for path in paths {
+            if self.entries.iter().any(|e| is_same_name(&e.path, path)) {
+                continue;
+            }
+            // 相手も持っているかもしれない。送る前に消したら、そのことを伝える
+            if let Some((digest, _)) = digest_file(storage, path)? {
+                self.add(path, None);
+                if let Some(entry) = self.entries.last_mut() {
+                    entry.unsure.push(digest);
+                }
+            }
+        }
+        if self.entries.len() > before { self.write(storage) } else { Ok(()) }
+    }
+
+    /// カードと相手が同じ内容になった。
+    pub(crate) fn forget<S: Storage>(
+        &mut self,
+        storage: &mut S,
+        path: &str,
+    ) -> Result<(), S::Error> {
+        let before = self.entries.len();
+        self.entries.retain(|e| !is_same_name(&e.path, path));
+        if self.entries.len() < before { self.write(storage) } else { Ok(()) }
     }
 
     pub(crate) fn get(&self, index: usize) -> Option<&Entry> {
@@ -238,7 +270,8 @@ impl Unsent {
         }
         self.entries[index].base = digest;
         self.entries[index].unsure.clear();
-        self.entries[index].deleted = false;
+        // 送っている間に消したのなら、続けてそのことを伝える
+        self.entries[index].deleted &= digest.is_some();
         self.write(storage)
     }
 

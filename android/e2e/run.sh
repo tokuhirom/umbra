@@ -1,7 +1,7 @@
 #!/bin/bash
-# シミュレータで書いた原稿が、ファームウェアと同じ BLE スタックから仮想の BLE を通って Android の受信アプリに届くことを確かめる。
+# シミュレータで書いた原稿が、ファームウェアと同じ BLE スタックから仮想の BLE を通って Android の同期アプリに届くことを確かめる。
 #
-# 使い方: android/e2e/run.sh <受信アプリの APK> <umbra-sim> <umbra-ble-link> <Bumble を入れた Python>
+# 使い方: android/e2e/run.sh <同期アプリの APK> <umbra-sim> <umbra-ble-link> <Bumble を入れた Python>
 # Android SDK (ANDROID_HOME) と、KVM を使える Linux が要る。
 set -euo pipefail
 apk=$1 sim=$2 link=$3 python=$4

@@ -110,4 +110,11 @@ impl Storage for MemoryStorage {
         self.files.insert(to.into(), file);
         Ok(true)
     }
+
+    fn replace_with(&mut self, from: &str, to: &str) -> Result<(), Broken> {
+        self.check()?;
+        let file = self.files.remove(from).ok_or(Broken)?;
+        self.files.insert(to.into(), file);
+        Ok(())
+    }
 }
