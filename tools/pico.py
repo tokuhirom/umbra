@@ -152,7 +152,9 @@ def find_drive():
     if not DRIVE.exists() and (path := port()):
         print("保存して書き込みモードに入れています")
         touch(path)
-        wait_for(DRIVE.exists, 10)
+        # 切れてから現れるまでの間があるので、USB のシリアルがまだ見えるなら断られている
+        if not wait_for(DRIVE.exists, 15) and port():
+            sys.exit("PicoCalc が書き込みモードに入りません。文章を保存できていないようです。画面を確かめてください")
     if not DRIVE.exists():
         print(
             "PicoCalc が見つかりません。Pico の USB (本体の USB-C ではないほう) をつなぎ、\n"

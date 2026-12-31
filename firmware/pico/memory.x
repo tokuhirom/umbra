@@ -21,12 +21,5 @@ SECTIONS {
 
 _stext = ADDR(.start_block) + SIZEOF(.start_block);
 
-SECTIONS {
-    .end_block : ALIGN(4) {
-        __end_block_addr = .;
-        KEEP(*(.end_block));
-    } > FLASH
-} INSERT AFTER .uninit;
-
-PROVIDE(start_to_end = __end_block_addr - __start_block_addr);
-PROVIDE(end_to_start = __start_block_addr - __end_block_addr);
+/* ヒープは静的な変数の後ろから、スタックに残す 48KB の手前まで (board.rs)。節の並べ方を誤ると Flash の番地になりうる */
+ASSERT(__sheap >= ORIGIN(RAM) && __sheap + 256K <= ORIGIN(RAM) + LENGTH(RAM) - 48K, "heap must start in RAM and be at least 256KB");

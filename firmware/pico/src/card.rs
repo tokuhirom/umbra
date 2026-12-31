@@ -7,9 +7,10 @@ use embassy_rp::Peri;
 use embassy_rp::gpio::{Input, Level, Output, Pull};
 use embassy_rp::peripherals::{PIN_16, PIN_17, PIN_18, PIN_19, PIN_22, SPI0};
 use embassy_rp::spi::{self, Blocking, Spi};
-use embassy_time::{Delay, Duration, block_for};
-use embedded_hal::spi::SpiBus;
+use embassy_time::{Delay, Duration, Instant, block_for};
+use embedded_hal::spi::{SpiBus, SpiDevice};
 use embedded_hal_bus::spi::{ExclusiveDevice, NoDelay};
+use embedded_sdmmc::sdcard::spi::AcquireOpts;
 use embedded_sdmmc::{Block, BlockDevice as _, BlockIdx, SdCard, SdCardError};
 use static_cell::StaticCell;
 use umbra_fat::Fat;
@@ -24,6 +25,12 @@ const ACQUIRE_HZ: [u32; 3] = [400_000, 400_000, 1_000_000];
 const TRANSFER_HZ: [u32; 6] = [25_000_000, 20_000_000, 12_000_000, 8_000_000, 4_000_000, 1_000_000];
 /// 一度に送るブロック数。
 const BATCH: usize = 8;
+/// カードの応答を待つ回数。400kHz では 1 回に約 0.3 秒かかる。既定の 50 回では見張り役の 8 秒を超える。
+const ACQUIRE_RETRIES: u32 = 3;
+/// 開けなかったあと、次に試すまでの時間。その間は前の失敗を返し、打鍵が何度も止まらないようにする。
+const RETRY_AFTER: Duration = Duration::from_secs(10);
+/// 続けて書いたあと、カードが書き終えるのを待つ上限。
+const WRITE_LIMIT: Duration = Duration::from_millis(500);
 
 type Bus = ExclusiveDevice<Spi<'static, SPI0, Blocking>, Output<'static>, NoDelay>;
 
@@ -39,6 +46,8 @@ pub struct Pins {
 struct Slot {
     sd: SdCard<Bus, Delay>,
     buffer: Box<[Block; BATCH]>,
+    /// `TRANSFER_HZ` の何番目から試すか。読み書きに失敗するたびに、1 つ遅くする。
+    slower: usize,
 }
 
 impl Slot {
@@ -51,6 +60,7 @@ impl Slot {
         block_for(Duration::from_millis(20));
         let mut found = Err(SdCardError::CardNotFound);
         for hz in ACQUIRE_HZ {
+            board::feed_during_io();
             self.set_speed(hz);
             self.sd.mark_card_uninit();
             // カードを選ばずに 74 クロック以上送ると、SPI で動き始める
@@ -64,7 +74,8 @@ impl Slot {
         }
         found?;
         let mut result = Err(SdCardError::CardNotFound);
-        for hz in TRANSFER_HZ {
+        for &hz in &TRANSFER_HZ[self.slower..] {
+            board::feed_during_io();
             self.set_speed(hz);
             // 誤りの検査が付いた 512 バイトを読めれば、その速さで使える
             result = self.sd.read(&mut self.buffer[..1], BlockIdx(0)).map(|()| hz);
@@ -74,6 +85,49 @@ impl Slot {
         }
         result
     }
+
+    /// `buffer` の先頭から `len` ブロックを書く。
+    fn write(&mut self, at: u32, len: usize) -> Result<(), SdCardError> {
+        self.sd.write(&self.buffer[..len], BlockIdx(at))?;
+        // 1 ブロックなら、書き終わりと結果を embedded-sdmmc が確かめている
+        if len > 1 { self.sd.spi(finish_write) } else { Ok(()) }
+    }
+
+    /// 読み書きに失敗した。次に開くときは、遅い速さから試す。
+    fn slow_down(&mut self) {
+        self.slower = (self.slower + 1).min(TRANSFER_HZ.len() - 1);
+    }
+}
+
+fn read_byte(device: &mut Bus) -> Result<u8, SdCardError> {
+    let mut byte = [0xff];
+    device.transfer_in_place(&mut byte).map_err(|_| SdCardError::Transport)?;
+    Ok(byte[0])
+}
+
+/// 続けて書いたブロックを書き終えるのを待ち、カードに結果を尋ねる (CMD13)。
+fn finish_write(device: &mut Bus) -> Result<(), SdCardError> {
+    // 終わりの印の次の 1 バイトは、まだ書き込み中かどうかを表さない
+    read_byte(device)?;
+    let start = Instant::now();
+    while read_byte(device)? != 0xff {
+        if start.elapsed() > WRITE_LIMIT {
+            return Err(SdCardError::TimeoutWaitNotBusy);
+        }
+    }
+    device.write(&[0x4d, 0, 0, 0, 0, 0x0d]).map_err(|_| SdCardError::Transport)?;
+    for _ in 0..10 {
+        let status = read_byte(device)?;
+        if status & 0x80 == 0 {
+            // 2 バイト目に、書き込みの失敗が出る
+            return if status == 0 && read_byte(device)? == 0 {
+                Ok(())
+            } else {
+                Err(SdCardError::WriteError)
+            };
+        }
+    }
+    Err(SdCardError::WriteError)
 }
 
 /// カードを持つのは 1 か所だけにして、挿し直したら開き直せるようにする。
@@ -84,7 +138,7 @@ impl umbra_fat::BlockDevice for Shared {
     type Error = SdCardError;
 
     fn read(&mut self, start: u32, blocks: &mut [umbra_fat::Block]) -> Result<(), SdCardError> {
-        let Slot { sd, buffer } = &mut *self.0.borrow_mut();
+        let Slot { sd, buffer, .. } = &mut *self.0.borrow_mut();
         for (at, part) in (start..).step_by(BATCH).zip(blocks.chunks_mut(BATCH)) {
             board::feed_during_io();
             let buffer = &mut buffer[..part.len()];
@@ -97,14 +151,13 @@ impl umbra_fat::BlockDevice for Shared {
     }
 
     fn write(&mut self, start: u32, blocks: &[umbra_fat::Block]) -> Result<(), SdCardError> {
-        let Slot { sd, buffer } = &mut *self.0.borrow_mut();
+        let slot = &mut *self.0.borrow_mut();
         for (at, part) in (start..).step_by(BATCH).zip(blocks.chunks(BATCH)) {
             board::feed_during_io();
-            let buffer = &mut buffer[..part.len()];
-            for (to, from) in buffer.iter_mut().zip(part) {
+            for (to, from) in slot.buffer.iter_mut().zip(part) {
                 to.contents = *from;
             }
-            stats::timed(Kind::CardWrite, part.len() as u32, || sd.write(buffer, BlockIdx(at))).0?;
+            stats::timed(Kind::CardWrite, part.len() as u32, || slot.write(at, part.len())).0?;
         }
         Ok(())
     }
@@ -119,12 +172,21 @@ pub enum Error {
     Fat(FatError),
 }
 
+/// `at` に受け取った時刻から、いまの時刻を求める。
+pub fn later(time: Time, at: Instant) -> Time {
+    Time { unix: time.unix + at.elapsed().as_secs(), ..time }
+}
+
 /// 保管フォルダ。カードを抜いて挿し直したら、次に使うときに開き直す。
 pub struct Card {
     slot: Shared,
     detect: Input<'static>,
     fat: Option<Fat<Shared>>,
-    time: Option<Time>,
+    /// 開けなかった時刻と理由。
+    failed: Option<(Instant, FatError)>,
+    hz: u32,
+    /// 受け取った時刻と、そのときのタイマー。
+    time: Option<(Time, Instant)>,
 }
 
 impl Card {
@@ -135,14 +197,18 @@ impl Card {
         let spi = Spi::new_blocking(pins.spi, pins.clock, pins.mosi, pins.miso, config);
         let select = Output::new(pins.select, Level::High);
         let Ok(device) = ExclusiveDevice::new_no_delay(spi, select);
+        let options = AcquireOpts { use_crc: true, acquire_retries: ACQUIRE_RETRIES };
         let slot = Slot {
-            sd: SdCard::new(device, Delay),
+            sd: SdCard::new_with_options(device, Delay, options),
+            slower: 0,
             buffer: Box::new(core::array::from_fn(|_| Block::new())),
         };
         Self {
             slot: Shared(SLOT.init(RefCell::new(slot))),
             detect: Input::new(pins.detect, Pull::Up),
             fat: None,
+            failed: None,
+            hz: 0,
             time: None,
         }
     }
@@ -150,8 +216,13 @@ impl Card {
     /// 挿さっているか。抜かれていたら、開いていたものは忘れる。ときどき呼ぶ。
     pub fn is_present(&mut self) -> bool {
         let present = self.detect.is_low();
-        if !present && self.fat.take().is_some() {
-            log!("SDカードが抜かれました");
+        if !present {
+            // 次に挿したものは、別のカードかもしれない
+            self.failed = None;
+            self.slot.0.borrow_mut().slower = 0;
+            if self.fat.take().is_some() {
+                log!("SDカードが抜かれました");
+            }
         }
         present
     }
@@ -161,25 +232,59 @@ impl Card {
         if !self.is_present() {
             return Err(Error::Missing);
         }
-        if self.fat.is_none() {
-            let hz = self.slot.0.borrow_mut().acquire();
-            let hz = hz.map_err(|e| Error::Fat(umbra_fat::Error::Device(e)))?;
-            let mut fat = Fat::mount(self.slot).map_err(Error::Fat)?;
-            log!("SDカードを開きました ({}kHz)", hz / 1000);
-            if let Some(time) = self.time {
-                fat.set_time(time);
-            }
-            self.fat = Some(fat);
+        if self.fat.as_ref().is_some_and(Fat::needs_remount) {
+            self.close_after_failure();
         }
-        self.fat.as_mut().ok_or(Error::Missing)
-    }
-
-    /// 以後の書き込みに付ける日時。
-    pub fn set_time(&mut self, time: Time) {
-        self.time = Some(time);
-        if let Some(fat) = &mut self.fat {
+        if self.fat.is_none() {
+            if let Some((at, error)) = self.failed
+                && at.elapsed() < RETRY_AFTER
+            {
+                return Err(Error::Fat(error));
+            }
+            match self.mount() {
+                Ok(fat) => (self.fat, self.failed) = (Some(fat), None),
+                Err(e) => {
+                    self.failed = Some((Instant::now(), e));
+                    return Err(Error::Fat(e));
+                }
+            }
+        }
+        let time = self.time.map(|(time, at)| later(time, at));
+        let fat = self.fat.as_mut().ok_or(Error::Missing)?;
+        if let Some(time) = time {
             fat.set_time(time);
         }
+        Ok(fat)
+    }
+
+    fn mount(&mut self) -> Result<Fat<Shared>, FatError> {
+        let start = Instant::now();
+        let hz = self.slot.0.borrow_mut().acquire().map_err(umbra_fat::Error::Device)?;
+        let fat = Fat::mount(self.slot).inspect_err(|e| {
+            if matches!(e, umbra_fat::Error::Device(_)) {
+                self.slot.0.borrow_mut().slow_down();
+            }
+        })?;
+        log!("SDカードを開きました ({}kHz、{}ms)", hz / 1000, start.elapsed().as_millis());
+        self.hz = hz;
+        Ok(fat)
+    }
+
+    /// 読み書きに失敗した。次に使うときに、カードを初期化し直し、遅い速さから試す。
+    fn close_after_failure(&mut self) {
+        if self.fat.take().is_some() {
+            self.slot.0.borrow_mut().slow_down();
+        }
+    }
+
+    /// 読み書きに使っている速さ。まだ開いていなければ 0。
+    pub fn hz(&self) -> u32 {
+        self.hz
+    }
+
+    /// 以後の書き込みに付ける日時を合わせる。
+    pub fn set_time(&mut self, time: Time) {
+        self.time = Some((time, Instant::now()));
     }
 
     fn with<T>(
@@ -190,8 +295,7 @@ impl Card {
         if let Err(e) = &result {
             log!("SDカード: {e:?}");
             if matches!(e, Error::Fat(umbra_fat::Error::Device(_))) {
-                // 次に使うときに、カードを初期化し直す
-                self.fat = None;
+                self.close_after_failure();
             }
         }
         result

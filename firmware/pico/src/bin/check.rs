@@ -50,7 +50,7 @@ impl Check {
     async fn key(&mut self) -> Option<Key> {
         Timer::after_millis(20).await;
         self.alive.feed();
-        if usb::wants_bootsel() {
+        if usb::take_request() {
             board::enter_bootsel();
         }
         let raw = self.keyboard.raw().ok()?;
@@ -106,7 +106,7 @@ impl Check {
             }
             Timer::after_millis(10).await;
             self.alive.feed();
-            if usb::wants_bootsel() {
+            if usb::take_request() {
                 board::enter_bootsel();
             }
             let Ok(raw) = self.keyboard.raw() else { continue };
@@ -156,6 +156,10 @@ impl Check {
 
     fn try_card(&mut self, card: &mut Card) -> Result<(), Error> {
         let mut found = 0;
+        let start = Instant::now();
+        card.open()?;
+        let opened = start.elapsed().as_millis();
+        self.note(&format!("SDカード: {}kHz 開くのに{opened}ms", card.hz() / 1000));
         card.list("", &mut |_, _| found += 1)?;
         self.note(&format!("SDカード: 最上位に{found}個"));
         let data: Vec<u8> = (0..SAMPLE).map(|i| (i / 512 + i) as u8).collect();

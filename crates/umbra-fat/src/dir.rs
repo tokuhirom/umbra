@@ -173,7 +173,7 @@ impl<D: BlockDevice> Fat<D> {
                 slot[11] = kind;
                 slot[14..16].copy_from_slice(&time.to_le_bytes());
                 slot[16..18].copy_from_slice(&date.to_le_bytes());
-                self.fill(&mut slot, cluster, len);
+                Self::fill(&mut slot, cluster, len, self.stamp);
             }
             self.load_sector(place.block)?;
             self.sector.block[place.range()].copy_from_slice(&slot);
@@ -185,8 +185,7 @@ impl<D: BlockDevice> Fat<D> {
         Ok(Entry { folder: kind == FOLDER, cluster, len, modified, places })
     }
 
-    fn fill(&self, slot: &mut [u8], cluster: u32, len: u32) {
-        let (date, time) = self.stamp;
+    fn fill(slot: &mut [u8], cluster: u32, len: u32, (date, time): (u16, u16)) {
         slot[18..20].copy_from_slice(&date.to_le_bytes());
         slot[20..22].copy_from_slice(&((cluster >> 16) as u16).to_le_bytes());
         slot[22..24].copy_from_slice(&time.to_le_bytes());
@@ -206,13 +205,15 @@ impl<D: BlockDevice> Fat<D> {
         self.load_sector(place.block)?;
         let mut slot = [0; SLOT];
         slot.copy_from_slice(&self.sector.block[place.range()]);
-        self.fill(&mut slot, cluster, len);
+        // 時計が合っていなくても、書き換えたことが日時で分かるようにする
+        let stamp = self.stamp.max(crate::time::after(entry.modified));
+        Self::fill(&mut slot, cluster, len, stamp);
         slot[11] |= FILE;
         self.sector.block[place.range()].copy_from_slice(&slot);
         self.store_sector()?;
         entry.cluster = cluster;
         entry.len = len;
-        entry.modified = u32::from(self.stamp.0) << 16 | u32::from(self.stamp.1);
+        entry.modified = u32::from(stamp.0) << 16 | u32::from(stamp.1);
         Ok(())
     }
 
@@ -287,7 +288,7 @@ impl<D: BlockDevice> Fat<D> {
             let slot = &mut block[i * SLOT..(i + 1) * SLOT];
             slot[..11].copy_from_slice(*name);
             slot[11] = FOLDER;
-            self.fill(slot, *to, 0);
+            Self::fill(slot, *to, 0, self.stamp);
         }
         let start = self.block_of(cluster)?;
         self.device.write(start, &[block]).map_err(Error::Device)?;

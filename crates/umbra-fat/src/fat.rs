@@ -39,6 +39,7 @@ impl<D: BlockDevice> Fat<D> {
             last: None,
             seek: None,
             stamp: crate::time::UNKNOWN,
+            untidy: false,
         };
         fat.load_sector(fat.geometry.info)?;
         let info = &fat.sector.block;
@@ -53,6 +54,11 @@ impl<D: BlockDevice> Fat<D> {
         }
         fat.finish_rename()?;
         Ok(fat)
+    }
+
+    /// 書き込みは済んだが、その後片付けに失敗したか。真なら、次に使う前に [`Fat::mount`] し直すこと。
+    pub fn needs_remount(&self) -> bool {
+        self.untidy
     }
 
     pub fn device(&mut self) -> &mut D {
