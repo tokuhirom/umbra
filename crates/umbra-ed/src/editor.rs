@@ -1,32 +1,15 @@
-use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::Cell;
 
 use crate::buffer::GapBuffer;
+use crate::history::History;
 use crate::layout::{Row, char_cells, wrap_row};
 use crate::screen::{COLS, EDITOR_ROWS, Grid, Style};
-
-/// Undo 履歴に残すテキスト量の既定の上限。PSRAM がなくても収まる量にしてある。
-const DEFAULT_UNDO_LIMIT: usize = 16 * 1024;
 
 const MARK_GAP: usize = 512;
 /// 1 行の折り返しを決めるのに読む長さの上限。どの文字も 1 セル以上、4 バイト以下。
 const MAX_ROW_BYTES: usize = COLS * 4;
-
-/// `at` にあった `removed` を `inserted` に置き換えた記録。
-#[derive(Debug, Clone)]
-struct Edit {
-    at: usize,
-    removed: String,
-    inserted: String,
-}
-
-impl Edit {
-    fn bytes(&self) -> usize {
-        self.removed.len() + self.inserted.len()
-    }
-}
 
 /// [`Editor::find`] で見つけたもの。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,10 +29,7 @@ pub struct Editor {
     top: usize,
     /// 上下移動で保つ列。
     goal_col: Option<usize>,
-    undo: VecDeque<Edit>,
-    undo_bytes: usize,
-    undo_limit: usize,
-    redo: Vec<Edit>,
+    history: History,
     /// 次の 1 文字入力を直前の Undo 単位にまとめてよいか。
     coalesce: bool,
     modified: bool,
@@ -70,10 +50,7 @@ impl Editor {
             cursor: 0,
             top: 0,
             goal_col: None,
-            undo: VecDeque::new(),
-            undo_bytes: 0,
-            undo_limit: DEFAULT_UNDO_LIMIT,
-            redo: Vec::new(),
+            history: History::default(),
             coalesce: false,
             modified: false,
             highlight: None,
@@ -89,7 +66,7 @@ impl Editor {
 
     /// Undo 履歴に残すテキスト量の上限 (バイト)。超えたら古いものから捨てる。
     pub fn set_undo_limit(&mut self, bytes: usize) {
-        self.undo_limit = bytes;
+        self.history.set_limit(bytes);
     }
 
     /// 本文が `bytes` になるまで、メモリを確保し直さないようにする。
@@ -103,9 +80,7 @@ impl Editor {
         len: usize,
         fill: impl FnOnce(&mut [u8]) -> Result<(), E>,
     ) -> Result<bool, E> {
-        self.undo = VecDeque::new();
-        self.undo_bytes = 0;
-        self.redo = Vec::new();
+        self.history.clear();
         self.modified = false;
         self.top = 0;
         self.marks.clear();
@@ -176,19 +151,15 @@ impl Editor {
             return;
         }
         let single = text.chars().count() == 1 && text != "\n";
-        if single
-            && self.coalesce
-            && let Some(last) = self.undo.back_mut()
-        {
-            last.inserted.push_str(text);
-            self.undo_bytes += text.len();
+        if single && self.coalesce && self.history.join(text) {
             self.forget_marks(self.cursor);
             self.buffer.insert(self.cursor, text);
             self.cursor += text.len();
             self.modified = true;
             return;
         }
-        self.apply(Edit { at: self.cursor, removed: String::new(), inserted: text.into() });
+        self.history.push(self.cursor, "", text);
+        self.replace(self.cursor, 0, text);
         self.coalesce = single;
     }
 
@@ -205,47 +176,28 @@ impl Editor {
     }
 
     fn remove(&mut self, start: usize, end: usize) {
-        let removed = self.buffer.chars_from(start).take_while(|&(p, _)| p < end);
-        let removed = removed.map(|(_, c)| c).collect();
-        self.apply(Edit { at: start, removed, inserted: String::new() });
+        let removed = self.replace(start, end - start, "");
+        self.history.push(start, &removed, "");
     }
 
-    fn apply(&mut self, edit: Edit) {
-        self.redo.clear();
-        self.replace(edit.at, edit.removed.len(), &edit.inserted);
-        self.push_undo(edit);
-    }
-
-    fn push_undo(&mut self, edit: Edit) {
-        self.undo_bytes += edit.bytes();
-        self.undo.push_back(edit);
-        while self.undo_bytes > self.undo_limit
-            && let Some(old) = self.undo.pop_front()
-        {
-            self.undo_bytes -= old.bytes();
-        }
-    }
-
-    fn replace(&mut self, at: usize, removed_len: usize, inserted: &str) {
+    fn replace(&mut self, at: usize, removed_len: usize, inserted: &str) -> String {
         self.forget_marks(at);
-        self.buffer.remove(at, at + removed_len);
+        let removed = self.buffer.remove(at, at + removed_len);
         self.buffer.insert(at, inserted);
         self.move_to(at + inserted.len());
         self.modified = true;
+        removed
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some(edit) = self.undo.pop_back() else { return false };
-        self.undo_bytes -= edit.bytes();
-        self.replace(edit.at, edit.inserted.len(), &edit.removed);
-        self.redo.push(edit);
+        let Some(edit) = self.history.undo() else { return false };
+        self.replace(edit.at, edit.removed.len(), &edit.inserted);
         true
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(edit) = self.redo.pop() else { return false };
+        let Some(edit) = self.history.redo() else { return false };
         self.replace(edit.at, edit.removed.len(), &edit.inserted);
-        self.push_undo(edit);
         true
     }
 

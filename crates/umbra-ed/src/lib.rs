@@ -8,6 +8,7 @@ extern crate alloc;
 
 mod buffer;
 mod editor;
+mod history;
 mod layout;
 mod screen;
 

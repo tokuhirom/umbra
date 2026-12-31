@@ -7,7 +7,7 @@ use umbra_hal::{Stat, Storage};
 
 use crate::lines::read_lines;
 use crate::name::{NameError, is_text, join, normalize, numbered, parent, renamed};
-use crate::picker::{Entry, Picker};
+use crate::picker::{Entries, Picker};
 
 /// 開ける本文の長さ (バイト)。日本語で約 4 万字。
 ///
@@ -364,23 +364,21 @@ impl<S: Storage> Shelf<S> {
 
     /// `dir` のフォルダと文章のファイル。開いているファイルか、出てきたフォルダを選んだ状態にする。
     pub fn list(&mut self, dir: &str, from: &str) -> Result<Picker, S::Error> {
-        let mut entries = Vec::new();
+        let mut entries = Entries::default();
         let mut truncated = false;
-        let mut name_bytes = 0;
         self.storage.list(dir, &mut |name, folder| {
             if name.starts_with('.') || !(folder || is_text(name)) {
                 return;
             }
-            if entries.len() == MAX_ENTRIES || name_bytes + name.len() > MAX_NAME_BYTES {
+            if entries.len() == MAX_ENTRIES || entries.name_bytes() + name.len() > MAX_NAME_BYTES {
                 truncated = true;
                 return;
             }
-            name_bytes += name.len();
-            entries.push(Entry { name: name.into(), folder });
+            entries.push(name, folder);
         })?;
-        entries.sort_unstable_by(|a, b| b.folder.cmp(&a.folder).then_with(|| a.name.cmp(&b.name)));
+        entries.sort();
         let from = if parent(from) == dir { from } else { self.path() };
-        let selected = entries.iter().position(|e| join(dir, &e.name) == from);
+        let selected = entries.iter().position(|e| join(dir, e.name) == from);
         Ok(Picker::new(dir, entries, selected.unwrap_or(0), truncated))
     }
 }
