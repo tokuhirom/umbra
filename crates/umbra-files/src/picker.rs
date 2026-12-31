@@ -20,6 +20,10 @@ pub enum Picked {
     Folder(String),
     /// このフォルダに新しく作る。
     New,
+    Rename(String),
+    Trash(String),
+    /// フォルダを選んでいるので、名前を変えることも消すこともできない。
+    NotFile,
     Close,
 }
 
@@ -50,6 +54,13 @@ impl Picker {
         self.entries.get(self.selected)
     }
 
+    /// 選んでいるものがなくなったときに、代わりに選ぶもの。
+    pub fn neighbor(&self) -> Option<String> {
+        let next = self.entries.get(self.selected + 1);
+        let entry = next.or_else(|| self.entries.get(self.selected.checked_sub(1)?))?;
+        Some(join(&self.dir, &entry.name))
+    }
+
     pub fn handle(&mut self, event: KeyEvent) -> Option<Picked> {
         let step = if event.shift { EDITOR_ROWS - 1 } else { 1 };
         let last = self.entries.len().saturating_sub(1);
@@ -67,6 +78,15 @@ impl Picker {
                 return Some(Picked::Folder(parent(&self.dir).into()));
             }
             Key::Char('n') => return Some(Picked::New),
+            Key::Char(c @ ('r' | 'd')) => {
+                let entry = self.selected()?;
+                let path = join(&self.dir, &entry.name);
+                return Some(match c {
+                    _ if entry.folder => Picked::NotFile,
+                    'r' => Picked::Rename(path),
+                    _ => Picked::Trash(path),
+                });
+            }
             Key::Esc => return Some(Picked::Close),
             _ => {}
         }
@@ -89,15 +109,23 @@ impl Picker {
     }
 
     pub fn render_help(&self, grid: &mut Grid<DOCK_ROWS>) {
-        grid.put_str(0, 0, "↑↓:選ぶ Enter:開く n:新規 Esc:戻る", Style::Normal);
+        let help = if self.truncated && self.selected + 1 == self.entries.len() {
+            "多いので、一部だけを出しています"
+        } else {
+            "↑↓:選ぶ Enter:開く n:新規 Esc:戻る"
+        };
+        grid.put_str(0, 0, help, Style::Normal);
         let mut col = 0;
         if !self.entries.is_empty() {
-            let more = if self.truncated { "+ (多いので一部だけ)" } else { "" };
+            let more = if self.truncated { "+" } else { "" };
             let count = format!("{}/{}{more} ", self.selected + 1, self.entries.len());
             col = grid.put_str(1, 0, &count, Style::Normal);
         }
+        if self.selected().is_some_and(|e| !e.folder) {
+            col = grid.put_str(1, col, "r:名前 d:消す ", Style::Normal);
+        }
         if !self.dir.is_empty() {
-            grid.put_str(1, col, "←:上のフォルダ", Style::Normal);
+            grid.put_str(1, col, "←:上", Style::Normal);
         }
     }
 }

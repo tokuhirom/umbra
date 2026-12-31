@@ -129,7 +129,8 @@ constructor(
         val data = private.read(PARTIAL)?.drop(PARTIAL_HEADER_LEN) ?: return null
         val head = Head.decode(data) ?: return null
         val body = data.drop(head.length)
-        if (Digest.of(body) != head.digest) return null
+        val intact = if (head.digest == Digest.DELETED) body.isEmpty() else Digest.of(body) == head.digest
+        if (!intact) return null
         val id = ByteBuffer.wrap(sha256(data.copyOf(head.length))).order(ByteOrder.LITTLE_ENDIAN).getLong()
         return Received(id, head, body)
     }
@@ -140,20 +141,44 @@ constructor(
         val head = received.head
         if (!isSafePath(head.path)) return Message.Refused(id, Reason.PATH)
 
-        val target = chooseTarget(head)
-        if (!target.same) {
-            private.replace(WRITING, target.path.encodeToByteArray())
-            vault.replace(target.path, received.body)
-            private.replace(WRITING, ByteArray(0))
-            onWritten(target.path)
-        }
-        val entry = Saved(id, target.path != head.path, head.path)
+        val renamed = if (head.digest == Digest.DELETED) trash(head) else write(head, received.body)
+        val entry = Saved(id, renamed, head.path)
         saved = (listOf(entry) + saved.filter { it.path != head.path }).take(MAX_SAVED)
         val lines = saved.joinToString("") {
             "${it.id.toHexString()}\t${if (it.renamed) 1 else 0}\t${it.path}\n"
         }
         private.replace(SAVED, lines.encodeToByteArray())
         return Message.Saved(id, entry.renamed)
+    }
+
+    /** Vault に書き、別名にしたら真を返す。 */
+    private fun write(head: Head, body: ByteArray): Boolean {
+        val target = chooseTarget(head)
+        if (!target.same) {
+            private.replace(WRITING, target.path.encodeToByteArray())
+            vault.replace(target.path, body)
+            private.replace(WRITING, ByteArray(0))
+            onWritten(target.path)
+        }
+        return target.path != head.path
+    }
+
+    /** 相手が知っている内容ならゴミ箱に移す。その名前のファイルが残っていれば真を返す。 */
+    private fun trash(head: Head): Boolean {
+        var number = 0
+        while (true) {
+            val path = numbered(head.path, number)
+            val digest = vault.read(path)?.let(Digest::of)
+            if (digest != null && digest in head.known) {
+                val place = "$TRASH/$path"
+                val names = generateSequence(2) { it + 1 }.map { suffixed(place, " $it") }
+                vault.move(path, (sequenceOf(place) + names).first { vault.read(it) == null })
+                break
+            }
+            if (digest == null && number > 0) break
+            number++
+        }
+        return vault.read(head.path) != null
     }
 
     /** 保存する先と、すでに同じ内容か。 */
@@ -192,6 +217,9 @@ constructor(
         private const val WRITING = "writing"
         private const val MAX_SAVED = 1000
 
+        /** 消したものを移す、Vault の中のフォルダ。Obsidian の「Vault 内のゴミ箱」と同じ。 */
+        private const val TRASH = ".trash"
+
         private fun readPartial(data: ByteArray): Partial? {
             if (data.size < PARTIAL_HEADER_LEN) return null
             val header = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
@@ -211,8 +239,12 @@ constructor(
         /** 0 なら元のまま。1 からは `memo (PicoCalc).md`、`memo (PicoCalc 2).md` のような名前にする。 */
         private fun numbered(path: String, number: Int): String {
             if (number == 0) return path
+            return suffixed(path, if (number == 1) " (PicoCalc)" else " (PicoCalc $number)")
+        }
+
+        /** 拡張子の前に [suffix] を入れる。 */
+        private fun suffixed(path: String, suffix: String): String {
             val dot = path.lastIndexOf('.').takeIf { it > path.lastIndexOf('/') } ?: path.length
-            val suffix = if (number == 1) " (PicoCalc)" else " (PicoCalc $number)"
             return path.substring(0, dot) + suffix + path.substring(dot)
         }
     }

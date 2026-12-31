@@ -15,6 +15,7 @@ unsafe extern "C" {
         data: *const u8,
         data_len: usize,
     ) -> bool;
+    safe fn umbra_store_remove(path: *const u8, path_len: usize);
     /// 全部のパスを並べ替え、改行でつないで `umbra_input` の場所に書き込む。
     safe fn umbra_store_paths();
 }
@@ -75,5 +76,14 @@ impl Storage for LocalStorage {
         let data = data.concat();
         let ok = umbra_store_set(path.as_ptr(), path.len(), data.as_ptr(), data.len());
         if ok { Ok(()) } else { Err(Refused) }
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<bool, Refused> {
+        if get(to).is_some() {
+            return Ok(false);
+        }
+        self.replace(to, &[&get(from).ok_or(Refused)?])?;
+        umbra_store_remove(from.as_ptr(), from.len());
+        Ok(true)
     }
 }

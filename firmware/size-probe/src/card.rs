@@ -140,4 +140,24 @@ impl Storage for Card {
     fn replace(&mut self, path: &str, data: &[&[u8]]) -> Result<(), Error> {
         self.write(path, Mode::ReadWriteCreateOrTruncate, data)
     }
+
+    /// 名前の変更ができないクレートなので、写してから消す。
+    fn rename(&mut self, from: &str, to: &str) -> Result<bool, Error> {
+        if !self.create(to)? {
+            return Ok(false);
+        }
+        let mut chunk = [0; 512];
+        let mut offset = 0;
+        loop {
+            let n = self.read(from, offset, &mut chunk)?;
+            if n == 0 {
+                break;
+            }
+            self.append(to, &chunk[..n])?;
+            offset += n as u64;
+        }
+        let (dir, name) = split(from);
+        self.within(dir, false, |folder| folder.delete_entry_in_dir(name))?;
+        Ok(true)
+    }
 }

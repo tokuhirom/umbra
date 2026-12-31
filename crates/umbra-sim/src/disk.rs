@@ -85,6 +85,20 @@ impl Storage for DiskStorage {
         fs::rename(&temporary, &path)?;
         File::open(dir)?.sync_all()
     }
+
+    fn rename(&mut self, from: &str, to: &str) -> io::Result<bool> {
+        let (from, to) = (self.full_path(from), self.full_path(to));
+        // リンク先のないリンクも、上書きしない
+        if fs::symlink_metadata(&to).is_ok() {
+            return Ok(false);
+        }
+        let folder = |path: &Path| path.parent().unwrap_or(Path::new("/")).to_owned();
+        fs::create_dir_all(folder(&to))?;
+        fs::rename(&from, &to)?;
+        File::open(folder(&to))?.sync_all()?;
+        File::open(folder(&from))?.sync_all()?;
+        Ok(true)
+    }
 }
 
 #[cfg(test)]
@@ -109,6 +123,15 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
 
         assert!(!disk.create("日記/a.md").unwrap());
+
+        let before = disk.stat("日記/a.md").unwrap();
+        assert!(disk.rename("日記/a.md", ".trash/日記/a.md").unwrap());
+        assert_eq!(disk.stat(".trash/日記/a.md").unwrap(), before);
+        assert_eq!(disk.stat("日記/a.md").unwrap(), None);
+        assert!(!disk.rename(".trash/日記/a.md", "link.md").unwrap());
+        assert!(disk.rename("none", "other").is_err());
+        assert!(disk.rename(".trash/日記/a.md", "日記/a.md").unwrap());
+        fs::remove_dir_all(root.join(".trash")).unwrap();
         assert_eq!(disk.stat("none").unwrap(), None);
         let mut names = Vec::new();
         disk.list("", &mut |name, folder| names.push((name.to_owned(), folder))).unwrap();

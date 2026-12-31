@@ -35,9 +35,12 @@ impl Disk {
 
     /// `.` で始まるフォルダを除いた (パス, 内容)。
     pub fn files(&self) -> Vec<(String, Vec<u8>)> {
-        let inner = self.0.borrow();
-        let paths = inner.files.paths().filter(|p| !p.starts_with('.'));
-        paths.map(|p| (p.into(), inner.files.get(p).unwrap().to_vec())).collect()
+        self.all_files().into_iter().filter(|(p, _)| !p.starts_with('.')).collect()
+    }
+
+    pub fn all_files(&self) -> Vec<(String, Vec<u8>)> {
+        let files = &self.0.borrow().files;
+        files.paths().map(|p| (p.into(), files.get(p).unwrap().to_vec())).collect()
     }
 
     /// 使う人が書く。同期がこの内容を上書きすると失敗する。
@@ -138,6 +141,19 @@ impl Storage for Disk {
         }
         if cut.is_some() { Err(PowerLoss) } else { Ok(()) }
     }
+
+    /// 落ちても、移す前か移した後のどちらかになる。
+    fn rename(&mut self, from: &str, to: &str) -> Result<bool, PowerLoss> {
+        let inner = &mut *self.0.borrow_mut();
+        let cut = Self::spend(inner)?;
+        let mut moved = true;
+        if cut != Some(false) {
+            let data = inner.files.get(from).ok_or(PowerLoss)?;
+            assert!(!inner.protected.contains(data), "{from}: removed what the user wrote");
+            moved = inner.files.rename(from, to).unwrap();
+        }
+        if cut.is_some() { Err(PowerLoss) } else { Ok(moved) }
+    }
 }
 
 /// Android 側の実装でも再生できる記録。形式は `testdata/sync/README.md` にある。
@@ -178,7 +194,7 @@ impl Trace {
     }
 
     pub fn files(&mut self, vault: &Disk) {
-        for (path, data) in vault.files() {
+        for (path, data) in vault.all_files() {
             self.line(&format!("file {path}\t{}", escape(&data)));
         }
         self.line("end");

@@ -80,6 +80,10 @@ pub trait Storage {
     /// 内容を丸ごと置き換え、カードに書き終えてから戻る。ファイルや途中のフォルダがなければ作る。
     /// 途中で電源が落ちても元の内容か新しい内容のどちらかが残ること。
     fn replace(&mut self, path: &str, data: &[&[u8]]) -> Result<(), Self::Error>;
+
+    /// ファイルを移す。`to` がすでにあれば、触らずに偽を返す。途中のフォルダがなければ作る。
+    /// 途中で電源が落ちても、`from` か `to` の少なくとも一方に全文が残ること。
+    fn rename(&mut self, from: &str, to: &str) -> Result<bool, Self::Error>;
 }
 
 /// フォルダを持たない保管場所のための [`Storage::list`]。`paths` は並べ替えてあること。

@@ -132,7 +132,7 @@ fn shows_the_list_in_place_of_the_text() {
     assert!(status.starts_with("ファイル: 日記"));
     assert_eq!(first, "夏.md");
     assert_eq!(help, "↑↓:選ぶ Enter:開く n:新規 Esc:戻る");
-    assert_eq!(count, "1/1 ←:上のフォルダ");
+    assert_eq!(count, "1/1 r:名前 d:消す ←:上");
     press(&mut d, "<enter>");
     assert!(rows(&d)[0].starts_with("夏.md "));
     assert_eq!(rows(&d)[1], "海");
@@ -141,6 +141,51 @@ fn shows_the_list_in_place_of_the_text() {
     assert_eq!(d.app.path(), "日記/無題.md");
     press(&mut d, "<esc>o<esc>- ");
     assert_eq!(d.app.editor().text(), "- ");
+}
+
+#[test]
+fn renames_from_the_list() {
+    let mut d = desk(&[("a.md", "あ"), ("b.md", "い")]);
+    press(&mut d, "<esc>o<enter>- <esc>or");
+    assert!(rows(&d)[0].starts_with("名前: a "));
+    press(&mut d, "<bs>nihongo<space><enter><enter>");
+    let [status, _, _, count] = rows(&d);
+    assert!(status.starts_with("ファイル: "));
+    assert!(count.starts_with("2/2 "), "{count}");
+    assert_eq!(saved(&mut d, "日本語.md").as_deref(), Some("- あ"));
+    assert_eq!(saved(&mut d, "a.md"), None);
+    // 開いているファイルなら、続きも新しい名前に書く
+    press(&mut d, "<esc>- <esc>s");
+    assert_eq!(saved(&mut d, "日本語.md").as_deref(), Some("- - あ"));
+
+    press(&mut d, "<esc>or<bs><bs><bs>b<enter><enter>");
+    assert_eq!(rows(&d)[2], "同じ名前のファイルがあります");
+    assert!(rows(&d)[0].starts_with("名前: b "));
+}
+
+#[test]
+fn deletes_only_after_a_confirmation() {
+    let mut d = desk(&[("a.md", "あ"), ("b.md", "い"), ("日記/夏.md", "")]);
+    press(&mut d, "<esc>od");
+    assert_eq!(rows(&d)[2], "フォルダは消せず、名前も変えられません");
+    press(&mut d, "<down><enter>- <esc>od");
+    assert_eq!(rows(&d)[2], "「a.md」を消しますか?");
+    press(&mut d, "<enter>");
+    assert!(saved(&mut d, "a.md").is_some());
+
+    press(&mut d, "dy");
+    assert_eq!(rows(&d)[2], "ゴミ箱 (.trash) に移しました");
+    // 書きかけの分もゴミ箱に残り、開いていた文章は名前のない空のものになる
+    assert_eq!(saved(&mut d, ".trash/a.md").as_deref(), Some("- あ"));
+    assert_eq!((d.app.path(), d.app.editor().text().as_str()), ("", ""));
+    press(&mut d, "<enter>");
+    assert_eq!(d.app.path(), "b.md");
+    assert_eq!(saved(&mut d, "無題.md"), None);
+
+    d.storage().broken = true;
+    press(&mut d, "<esc>ody");
+    assert_eq!(rows(&d)[2], "消せません");
+    assert_eq!((d.app.path(), d.app.editor().text().as_str()), ("b.md", "い"));
 }
 
 #[test]

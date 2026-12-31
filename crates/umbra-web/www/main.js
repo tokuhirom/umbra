@@ -78,6 +78,9 @@ const imports = {
       return 0;
     }
   },
+  umbra_store_remove(path, length) {
+    files.removeItem(FILE_PREFIX + receive(path, length));
+  },
   umbra_store_paths() {
     send(filePaths().sort().join("\n"));
   },

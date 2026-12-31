@@ -32,6 +32,12 @@ private class MemoryFiles : Files {
         check()
         files[path] = (files[path] ?: ByteArray(0)) + data
     }
+
+    override fun move(from: String, to: String) {
+        check()
+        assertTrue(to !in files, to)
+        files[to] = files.remove(from) ?: throw IOException(from)
+    }
 }
 
 private fun describe(message: Message): String =

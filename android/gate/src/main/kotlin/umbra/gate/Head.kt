@@ -10,6 +10,9 @@ import java.security.MessageDigest
 @JvmInline
 value class Digest private constructor(private val hex: String) {
     companion object {
+        /** 消したことを伝えるときに、本文の SHA-256 の代わりに来る値。 */
+        internal val DELETED = Digest(ByteArray(32).toHexString())
+
         fun of(data: ByteArray) = Digest(sha256(data).toHexString())
 
         internal fun read(buffer: ByteBuffer) =
@@ -24,7 +27,7 @@ internal fun sha256(data: ByteArray): ByteArray =
 internal class Head(
     val path: String,
     val digest: Digest,
-    /** 上書きしてよい内容。 */
+    /** 上書きするか消してよい内容。 */
     val known: Set<Digest>,
     /** 本文の始まる位置。 */
     val length: Int,

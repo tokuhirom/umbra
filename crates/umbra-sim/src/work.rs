@@ -34,6 +34,8 @@ const NAMES_PER_BLOCK: u64 = 4;
 /// 中身のほかに書くブロック数 (FAT、フォルダの項目、一時ファイルからの置き換え)。
 const APPEND_WRITES: u64 = 4;
 const REPLACE_WRITES: u64 = 8;
+/// 移す前と後のフォルダの項目。
+const RENAME_WRITES: u64 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Work {
@@ -209,5 +211,10 @@ impl<S: Storage> Storage for MeteredStorage<S> {
         let len = data.iter().map(|part| part.len()).sum();
         self.meter.sd(2 * LOOKUP, blocks(len) + REPLACE_WRITES);
         self.inner.replace(path, data)
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<bool, S::Error> {
+        self.meter.sd(2 * LOOKUP, RENAME_WRITES);
+        self.inner.rename(from, to)
     }
 }

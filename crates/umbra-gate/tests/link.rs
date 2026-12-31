@@ -127,15 +127,34 @@ impl World {
         self.card.replace(path, &[text])
     }
 
+    /// PicoCalc で名前を変えるか、`.trash/` に移して消す。
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), PowerLoss> {
+        use umbra_hal::Storage;
+        self.unsent.rename(&mut self.card, from, to)?;
+        assert!(self.card.rename(from, to)?);
+        Ok(())
+    }
+
     fn unique_text(&mut self, who: &str, random: &mut Random) -> Vec<u8> {
         self.texts += 1;
         let len = if random.chance(200) { random.below(400) } else { random.below(20) };
         format!("{who} {}\n{}", self.texts, "吾輩は猫である。\n".repeat(len as usize)).into_bytes()
     }
 
-    /// PicoCalc で 3 つの原稿のどれかを書き直す。
+    /// PicoCalc で原稿のどれかを書き直す。ときどき消すか、名前を変える。
     fn edit_on_pico(&mut self, random: &mut Random) -> Result<(), PowerLoss> {
-        let path = ["無題.md", "日記/今日.md", "a.txt"][random.below(3) as usize];
+        const PATHS: [&str; 4] = ["無題.md", "日記/今日.md", "a.txt", "b.md"];
+        let path = PATHS[random.below(3) as usize];
+        if self.card.get(path).is_some() && random.chance(300) {
+            let to = PATHS[random.below(4) as usize];
+            if random.chance(500) {
+                self.texts += 1;
+                let to = format!(".trash/{} {path}", self.texts);
+                return self.rename(path, &to);
+            } else if self.card.get(to).is_none() {
+                return self.rename(path, to);
+            }
+        }
         let text = self.unique_text("pico", random);
         self.write(path, &text)
     }
@@ -470,6 +489,110 @@ fn a_new_card_does_not_replace_the_old_manuscript() {
     world.connect_cleanly();
     assert_eq!(world.vault.get("無題.md").unwrap(), b"old card");
     assert_eq!(world.vault.get("無題 (PicoCalc).md").unwrap(), b"new card");
+}
+
+/// 名前を変えると、相手側でも元の名前のファイルがなくなり、消したものは相手側のゴミ箱に移る。
+#[test]
+fn renames_and_deletions_reach_the_vault() {
+    let mut world = World::new();
+    world.write("a.md", b"one").unwrap();
+    world.write("b.md", b"two").unwrap();
+    world.connect_cleanly();
+    world.rename("a.md", "日記/c.md").unwrap();
+    world.rename("b.md", ".trash/b.md").unwrap();
+    world.reboot_pico();
+    let report = world.connect_cleanly();
+    let deleted = Event::Deleted { kept: false };
+    assert_eq!(report.events[1..], [Event::Saved { renamed: false }, deleted, deleted]);
+    assert!(world.unsent.is_empty());
+    assert_eq!(
+        world.vault.all_files(),
+        [
+            (".trash/a.md".into(), b"one".to_vec()),
+            (".trash/b.md".into(), b"two".to_vec()),
+            ("日記/c.md".into(), b"one".to_vec()),
+        ]
+    );
+
+    // 同じ名前でまた書いて消しても、ゴミ箱の中のものを上書きしない
+    world.write("b.md", b"two again").unwrap();
+    world.connect_cleanly();
+    world.rename("b.md", ".trash/b 2.md").unwrap();
+    world.connect_cleanly();
+    assert_eq!(world.vault.get(".trash/b.md").unwrap(), b"two");
+    assert_eq!(world.vault.get(".trash/b 2.md").unwrap(), b"two again");
+}
+
+/// Obsidian で書き換えたものは、PicoCalc で消しても残る。別名で届いたほうは消える。
+#[test]
+fn a_deletion_keeps_what_was_written_in_the_vault() {
+    let mut world = World::new();
+    world.write("a.md", b"one").unwrap();
+    world.connect_cleanly();
+    world.vault.write_by_user("a.md", b"edited");
+    world.write("a.md", b"one two").unwrap();
+    world.connect_cleanly();
+    world.rename("a.md", ".trash/a.md").unwrap();
+    let report = world.connect_cleanly();
+    assert_eq!(report.events[1..], [Event::Deleted { kept: true }]);
+    assert_eq!(world.vault.files(), [("a.md".into(), b"edited".to_vec())]);
+}
+
+/// 一度も送っていない原稿は、名前を変えても消しても、相手に知らせることがない。
+#[test]
+fn manuscripts_never_sent_leave_no_trace() {
+    let mut world = World::new();
+    world.write("a.md", b"one").unwrap();
+    world.rename("a.md", "b.md").unwrap();
+    world.rename("b.md", ".trash/b.md").unwrap();
+    assert_eq!(world.connect_cleanly().events.len(), 1);
+    assert!(world.unsent.is_empty());
+
+    // 名前を変えて戻したときも同じ
+    world.write("a.md", b"one").unwrap();
+    world.connect_cleanly();
+    world.rename("a.md", "b.md").unwrap();
+    world.rename("b.md", "a.md").unwrap();
+    assert_eq!(world.connect_cleanly().events.len(), 1);
+    assert!(world.unsent.is_empty());
+}
+
+/// 移す直前に電源が落ちたら、カードに残っている原稿を消さない。
+#[test]
+fn a_deletion_that_did_not_happen_is_not_sent() {
+    let mut world = World::new();
+    world.write("a.md", b"one").unwrap();
+    world.connect_cleanly();
+    world.card.cut_power_after(2, false);
+    assert_eq!(world.rename("a.md", ".trash/a.md"), Err(PowerLoss));
+    world.reboot_pico();
+    world.connect_cleanly();
+    assert!(world.unsent.is_empty());
+    assert_eq!(world.vault.files(), world.card.files());
+}
+
+/// スマホは大文字と小文字を区別しない。`a.md` を消してから `A.md` を書いても、書いたほうを消さない。
+#[test]
+fn a_name_that_differs_only_in_case_is_not_deleted() {
+    let mut world = World::new();
+    world.write("a.md", b"one").unwrap();
+    world.connect_cleanly();
+    world.rename("a.md", "b.md").unwrap();
+    world.rename("b.md", "A.md").unwrap();
+    world.connect_cleanly();
+    assert_eq!(world.vault.all_files(), [("a.md".into(), b"one".to_vec())]);
+}
+
+/// 移す直前に電源が落ちても、まだ送っていない原稿を忘れない。
+#[test]
+fn a_rename_that_did_not_happen_does_not_forget_the_manuscript() {
+    let mut world = World::new();
+    world.write("a.md", b"one").unwrap();
+    world.card.cut_power_after(2, false);
+    assert_eq!(world.rename("a.md", "b.md"), Err(PowerLoss));
+    world.reboot_pico();
+    world.connect_cleanly();
+    assert_eq!(world.vault.files(), [("a.md".into(), b"one".to_vec())]);
 }
 
 /// 保存できない原稿があっても、ほかの原稿は届く。

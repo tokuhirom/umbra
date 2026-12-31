@@ -3,7 +3,9 @@ use alloc::format;
 use alloc::string::String;
 use core::time::Duration;
 
-use umbra_files::{CreateError, NameError, OpenError, Shelf, append_line, read_lines};
+use umbra_files::{
+    CreateError, NameError, OpenError, Picker, Shelf, append_line, parent, read_lines,
+};
 use umbra_hal::{BleLink, KeyEvent, Storage, Time};
 use umbra_ime::{Converter, State};
 
@@ -243,6 +245,8 @@ impl<C: Converter, S: Storage> Desk<C, S> {
             Some(Effect::List(dir)) => self.list(&dir),
             Some(Effect::Open(path)) => self.switch(&path),
             Some(Effect::Create { dir, name }) => self.create(&dir, &name),
+            Some(Effect::Rename { path, name }) => self.rename(&path, &name),
+            Some(Effect::Trash(path)) => self.trash(&path),
             Some(Effect::AddWord { reading, surface }) => self.add_word(&reading, &surface),
             Some(Effect::OpenWords) => self.open_words(),
         }
@@ -325,17 +329,65 @@ impl<C: Converter, S: Storage> Desk<C, S> {
         }
         match self.shelf.create(dir, name) {
             Ok(path) => self.switch(&path),
-            Err(CreateError::Exists) => self.app.notify("同じ名前のファイルがあります"),
-            Err(CreateError::Name(NameError::Forbidden(c))) => {
-                self.app.notify(&format!("名前に使えない文字です: {c}"));
-            }
-            Err(CreateError::Name(NameError::LeadingDot)) => {
-                self.app.notify("「.」で始まる名前は使えません");
-            }
-            Err(CreateError::Name(NameError::TooLong)) => self.app.notify("名前が長すぎます"),
-            Err(CreateError::Storage(_)) => self.app.notify("ファイルを作れません"),
+            Err(e) => self.app.notify(&name_error(&e, "ファイルを作れません")),
         }
     }
+
+    fn rename(&mut self, path: &str, name: &str) {
+        if !self.save() {
+            return;
+        }
+        match self.shelf.rename(path, name) {
+            Ok(path) => {
+                self.app.mark_saved(self.shelf.path());
+                self.relist(&path);
+            }
+            // 打ち直せるように、入力欄を開いたままにする
+            Err(e) => self.app.notify(&name_error(&e, "名前を変えられません")),
+        }
+    }
+
+    fn trash(&mut self, path: &str) {
+        if !self.save() {
+            return;
+        }
+        let next = self.app.picker().and_then(Picker::neighbor);
+        let open = self.shelf.path() == path;
+        if self.shelf.trash(path).is_err() {
+            return self.app.notify("消せません");
+        }
+        if open {
+            self.app.clear();
+        }
+        self.relist(&next.unwrap_or_else(|| path.into()));
+        if self.app.notice().is_none() {
+            self.app.notify("ゴミ箱 (.trash) に移しました");
+        }
+    }
+
+    /// 一覧を出し直し、`path` を選んだ状態にする。
+    fn relist(&mut self, path: &str) {
+        match self.shelf.list(parent(path), path) {
+            Ok(picker) => self.app.show_files(picker),
+            Err(_) => {
+                self.app.mark_opened(self.shelf.path());
+                self.app.notify("一覧を読めません");
+            }
+        }
+    }
+}
+
+fn name_error<E>(error: &CreateError<E>, storage: &str) -> String {
+    match error {
+        CreateError::Exists => "同じ名前のファイルがあります",
+        CreateError::Name(NameError::Forbidden(c)) => {
+            return format!("名前に使えない文字です: {c}");
+        }
+        CreateError::Name(NameError::LeadingDot) => "「.」で始まる名前は使えません",
+        CreateError::Name(NameError::TooLong) => "名前が長すぎます",
+        CreateError::Storage(_) => storage,
+    }
+    .into()
 }
 
 fn open_error<E>(error: &OpenError<E>) -> String {

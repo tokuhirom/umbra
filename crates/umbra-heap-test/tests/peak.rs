@@ -84,6 +84,10 @@ impl Storage for Card {
     fn replace(&mut self, path: &str, data: &[&[u8]]) -> Result<(), Broken> {
         self.uncounted(|s| s.replace(path, data))
     }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<bool, Broken> {
+        self.uncounted(|s| s.rename(from, to))
+    }
 }
 
 fn press(desk: &mut Desk<LatticeConverter<MockDictionary>, Card>, script: &str) {

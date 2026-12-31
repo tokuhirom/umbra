@@ -13,6 +13,10 @@ pub enum PromptKind {
     NewFile {
         dir: String,
     },
+    /// `path` のファイルの名前を変える。
+    Rename {
+        path: String,
+    },
     /// ユーザー辞書に登録する語の表記。
     Word,
     /// 続けて打つ、その語の読み。
@@ -32,6 +36,7 @@ impl PromptKind {
         match self {
             Self::Find => "検索: ",
             Self::NewFile { .. } => "新規: ",
+            Self::Rename { .. } => "名前: ",
             Self::Word => "単語: ",
             Self::WordReading { .. } => "読み: ",
         }

@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 
 use umbra_hal::Storage;
 use umbra_sync::{
-    Digest, Error, Head, Message, REPORT_EVERY, Reason, digest_file, is_safe_path, sha256,
+    DELETED, Digest, Error, Head, Message, REPORT_EVERY, Reason, digest_file, is_safe_path, sha256,
 };
 
 /// 受け取るデータの上限 (バイト)。
@@ -25,6 +25,8 @@ const PARTIAL_HEADER_LEN: usize = 12;
 /// 原稿ごとに、最後に保存したもの。新しい順で、1 行に `id<TAB>別名なら 1<TAB>パス`。
 const SAVED: &str = "saved";
 const MAX_SAVED: usize = 1000;
+/// 消したものを移す、Vault の中のフォルダ。Obsidian の「Vault 内のゴミ箱」と同じ。
+const TRASH: &str = ".trash";
 
 struct Partial {
     id: u64,
@@ -182,17 +184,21 @@ where
         let data = data.get(PARTIAL_HEADER_LEN..).ok_or(Failure::Corrupt)?;
         let (head, at) = Head::decode(data).map_err(|_| Failure::Corrupt)?;
         let body = &data[at..];
-        if sha256(&data[..at])[..8] != id.to_le_bytes() || sha256(body) != head.digest {
+        if sha256(&data[..at])[..8] != id.to_le_bytes() || !is_intact(&head, body) {
             return Err(Failure::Corrupt);
         }
         if !is_safe_path(head.path) {
             return Err(Failure::Path);
         }
-        let (target, same) = self.choose_target(&head)?;
-        if !same {
-            self.vault.replace(&target, &[body])?;
-        }
-        let renamed = target != head.path;
+        let renamed = if head.digest == DELETED {
+            self.trash(&head)?
+        } else {
+            let (target, same) = self.choose_target(&head)?;
+            if !same {
+                self.vault.replace(&target, &[body])?;
+            }
+            target != head.path
+        };
         self.saved.retain(|s| s.path != head.path);
         self.saved.insert(0, Saved { id, renamed, path: head.path.into() });
         self.saved.truncate(MAX_SAVED);
@@ -203,6 +209,28 @@ where
             .collect();
         self.private.replace(SAVED, &[lines.as_bytes()])?;
         Ok(renamed)
+    }
+
+    /// 相手が知っている内容ならゴミ箱に移す。その名前のファイルが残っていれば真を返す。
+    fn trash(&mut self, head: &Head) -> Result<bool, E> {
+        for number in 0.. {
+            let path = numbered(head.path, number);
+            match digest_file(&mut self.vault, &path)? {
+                Some((digest, _)) if is_known(head, &digest) => {
+                    let place = format!("{TRASH}/{path}");
+                    let mut number = 1;
+                    let mut to = place.clone();
+                    while !self.vault.rename(&path, &to)? {
+                        number += 1;
+                        to = suffixed(&place, &format!(" {number}"));
+                    }
+                    break;
+                }
+                None if number > 0 => break,
+                _ => {}
+            }
+        }
+        Ok(self.vault.stat(head.path)?.is_some())
     }
 
     /// 保存する先と、すでに同じ内容かを返す。
@@ -229,20 +257,29 @@ where
     }
 }
 
+fn is_intact(head: &Head, body: &[u8]) -> bool {
+    if head.digest == DELETED { body.is_empty() } else { sha256(body) == head.digest }
+}
+
 fn is_known(head: &Head, digest: &Digest) -> bool {
     head.known.contains(digest)
 }
 
 /// 0 なら元のまま。1 からは `memo (PicoCalc).md`、`memo (PicoCalc 2).md` のような名前にする。
 fn numbered(path: &str, number: u32) -> String {
+    match number {
+        0 => path.into(),
+        1 => suffixed(path, " (PicoCalc)"),
+        _ => suffixed(path, &format!(" (PicoCalc {number})")),
+    }
+}
+
+/// 拡張子の前に `suffix` を入れる。
+fn suffixed(path: &str, suffix: &str) -> String {
     let name_at = path.rfind('/').map_or(0, |i| i + 1);
     let dot = path[name_at..].rfind('.').map_or(path.len(), |i| name_at + i);
     let (stem, extension) = path.split_at(dot);
-    match number {
-        0 => path.into(),
-        1 => format!("{stem} (PicoCalc){extension}"),
-        _ => format!("{stem} (PicoCalc {number}){extension}"),
-    }
+    format!("{stem}{suffix}{extension}")
 }
 
 /// ファイル全体。なければ空。

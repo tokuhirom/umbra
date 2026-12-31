@@ -3,7 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use umbra_ed::{COLS, DOCK_ROWS, Editor, Found, Grid, Rect, Screen, Style, char_cells};
-use umbra_files::{MAX_LEN, Picked, Picker, file_name, parent};
+use umbra_files::{MAX_LEN, Picked, Picker, file_name, parent, stem};
 use umbra_hal::{Key, KeyEvent};
 use umbra_ime::{Converter, Ime, Mode, State};
 
@@ -28,6 +28,13 @@ pub enum Effect {
         dir: String,
         name: String,
     },
+    /// ファイルの名前を変える。
+    Rename {
+        path: String,
+        name: String,
+    },
+    /// ファイルをゴミ箱に移す。
+    Trash(String),
     /// ユーザー辞書に登録する。
     AddWord {
         reading: String,
@@ -56,6 +63,8 @@ pub struct App<C> {
     prompt: Option<Prompt>,
     search: Option<Search>,
     picker: Option<Picker>,
+    /// 消してよいかを尋ねているファイル。
+    trashing: Option<String>,
     last_query: String,
     /// ドックに出す一時的なメッセージ。次のキーで消える。
     notice: Option<String>,
@@ -79,6 +88,7 @@ impl<C: Converter> App<C> {
             prompt: None,
             search: None,
             picker: None,
+            trashing: None,
             last_query: String::new(),
             notice: None,
             unsaved_warning: false,
@@ -145,6 +155,12 @@ impl<C: Converter> App<C> {
         self.path = path.into();
     }
 
+    /// 開いていたファイルがなくなったので、名前のない空の文章にする。
+    pub fn clear(&mut self) {
+        let _ = self.editor.load(0, |_| Ok::<_, ()>(()));
+        self.path.clear();
+    }
+
     /// 本文を `path` のものに入れ替え終えた。IME の状態は残る。
     pub fn mark_opened(&mut self, path: &str) {
         self.path = path.into();
@@ -154,6 +170,7 @@ impl<C: Converter> App<C> {
     }
 
     pub fn show_files(&mut self, picker: Picker) {
+        self.prompt = None;
         self.picker = Some(picker);
     }
 
@@ -167,6 +184,9 @@ impl<C: Converter> App<C> {
         self.notice = None;
         if self.command_bar {
             return self.handle_command(event.key);
+        }
+        if let Some(path) = self.trashing.take() {
+            return (event.key == Key::Char('y')).then_some(Effect::Trash(path));
         }
         if self.search.is_some() && self.handle_search(event.key) {
             return None;
@@ -243,6 +263,9 @@ impl<C: Converter> App<C> {
                 PromptKind::NewFile { dir } => {
                     return Some(Effect::Create { dir: dir.clone(), name: prompt.text.clone() });
                 }
+                PromptKind::Rename { path } => {
+                    return Some(Effect::Rename { path: path.clone(), name: prompt.text.clone() });
+                }
                 PromptKind::Word if prompt.text.is_empty() => {
                     self.prompt = None;
                     return Some(Effect::OpenWords);
@@ -275,6 +298,12 @@ impl<C: Converter> App<C> {
                 let dir = picker.dir().into();
                 self.prompt = Some(Prompt::new(PromptKind::NewFile { dir }));
             }
+            Picked::Rename(path) => {
+                let text = stem(&path).into();
+                self.prompt = Some(Prompt { kind: PromptKind::Rename { path }, text });
+            }
+            Picked::Trash(path) => self.trashing = Some(path),
+            Picked::NotFile => self.notify("フォルダは消せず、名前も変えられません"),
         }
         None
     }
@@ -397,6 +426,10 @@ impl<C: Converter> App<C> {
         } else if self.command_bar {
             grid.put_str(0, 0, "s:保存 o:ファイル n:新規 f:検索 w:単語", Style::Normal);
             grid.put_str(1, 0, "u:取消 r:やり直す y:同期 q:終了 Esc:戻る", Style::Normal);
+        } else if let Some(path) = &self.trashing {
+            let name = head(file_name(path), COLS - width("「」を消しますか?"));
+            grid.put_str(0, 0, &format!("「{name}」を消しますか?"), Style::Normal);
+            grid.put_str(1, 0, "y:消す (.trash に移す) Esc:やめる", Style::Normal);
         } else if let Some(notice) = &self.notice {
             grid.put_str(0, 0, notice, Style::Normal);
         } else if self.ime.state() == State::Converting {
@@ -426,6 +459,9 @@ impl<C: Converter> App<C> {
                 let place = if dir.is_empty() { "" } else { " フォルダ: " };
                 let hint = if prompt.text.is_empty() { "空なら「無題」" } else { "" };
                 grid.put_str(1, 0, &format!("{hint}{place}{dir}"), Style::Normal);
+            } else if let PromptKind::Rename { path } = &prompt.kind {
+                grid.put_str(0, 0, "Enter:変える Esc:やめる", Style::Normal);
+                grid.put_str(1, 0, &format!("今の名前: {}", file_name(path)), Style::Normal);
             } else if prompt.text.is_empty() && !self.last_query.is_empty() {
                 let line = format!("Enter:前と同じ語 {}", self.last_query);
                 grid.put_str(0, 0, &line, Style::Normal);
