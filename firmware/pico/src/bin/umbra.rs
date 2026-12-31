@@ -16,7 +16,7 @@ use umbra_hal::{Clock, Key, Keyboard, Storage, Time};
 use umbra_ime::image::{HEADER_LEN, ImageDictionary, total_len};
 use umbra_ime::{Converter, LatticeConverter, mock::MockDictionary};
 use umbra_pico::board::{self, Alive, Board, PicoBattery, PicoKeyboard};
-use umbra_pico::card::{Card, Error};
+use umbra_pico::card::{Card, Error, later};
 use umbra_pico::panel::Painter;
 use umbra_pico::{VERSION, log, stats, usb};
 use umbra_picocalc::stats::Kind;
@@ -34,7 +34,7 @@ impl Clock for SyncedClock {
     type Error = Infallible;
 
     fn now(&mut self) -> Result<Option<Time>, Infallible> {
-        Ok(self.0.map(|(time, at)| Time { unix: time.unix + at.elapsed().as_secs(), ..time }))
+        Ok(self.0.map(|(time, at)| later(time, at)))
     }
 }
 
@@ -59,26 +59,26 @@ struct Machine {
 }
 
 impl Machine {
-    /// 少し待ってから、押されたキーを返す。PC から頼まれたら、書き込みモードに入る。
+    /// 少し待ってから、押されたキーを返す。
     async fn key(&mut self) -> Option<Key> {
         Timer::after_millis(20).await;
         self.alive.feed();
-        if usb::wants_bootsel() {
-            board::enter_bootsel();
-        }
         self.keyboard.poll().ok().flatten().map(|event| event.key)
+    }
+
+    /// [`Machine::key`] と同じ。まだ文章を開いていないときに使う。`b` か PC からの頼みで、書き込みモードに入る。
+    async fn key_before_editing(&mut self) -> Option<Key> {
+        let key = self.key().await;
+        if usb::take_request() || key == Some(Key::Char('b')) {
+            self.bootsel();
+        }
+        key
     }
 
     /// `text` を出して、`Enter` か `b` を待つ。
     async fn confirm(&mut self, title: &str, text: &str) {
         self.painter.show(title, text, "Enter:続ける\nb:書き込みモード (PCから書き換える)");
-        loop {
-            match self.key().await {
-                Some(Key::Enter) => return,
-                Some(Key::Char('b')) => self.bootsel(),
-                _ => {}
-            }
-        }
+        while self.key_before_editing().await != Some(Key::Enter) {}
     }
 
     fn bootsel(&mut self) -> ! {
@@ -108,20 +108,46 @@ impl Machine {
                 shown = message;
             }
             for _ in 0..50 {
-                if self.key().await == Some(Key::Char('b')) {
-                    self.bootsel();
-                }
+                self.key_before_editing().await;
             }
         }
     }
 
-    /// 保存し終えたあとの画面。
+    /// PC から書き込みモードに入るよう頼まれていたら、保存してから入る。保存できなければ真を返す。
+    fn refuse_bootsel(&mut self, desk: &mut Editor) -> bool {
+        if !usb::take_request() {
+            return false;
+        }
+        if desk.close() {
+            self.bootsel();
+        }
+        log!("文章を保存できないので、書き込みモードに入りません。画面を確かめてください");
+        desk.app.notify("保存できないので、書き換えをやめました");
+        true
+    }
+
+    /// 書き終えたあとの画面。
     async fn menu(&mut self, desk: &mut Editor) {
-        let title = "保存しました。電源を切れます";
-        let help = "Enter:書く m:計測\nb:書き込みモード (PCから書き換える)";
-        self.painter.show(title, VERSION, help);
+        let (title, text, help) = if desk.app.editor().is_modified() {
+            (
+                "保存していません",
+                "まだ文章は残っています。電源を切るか、\n書き込みモードに入ると、保存していない\n変更は消えます。\n\nEnterで戻って、保存し直せます。",
+                "Enter:戻る m:計測\nb:保存せずに書き込みモード",
+            )
+        } else {
+            (
+                "保存しました。電源を切れます",
+                VERSION,
+                "Enter:書く m:計測\nb:書き込みモード (PCから書き換える)",
+            )
+        };
+        self.painter.show(title, text, help);
         loop {
-            match self.key().await {
+            let key = self.key().await;
+            if self.refuse_bootsel(desk) {
+                return;
+            }
+            match key {
                 Some(Key::Enter) => return,
                 Some(Key::Char('b')) => self.bootsel(),
                 Some(Key::Char('m')) => {
@@ -156,11 +182,12 @@ impl Machine {
                     break;
                 }
             }
-            if usb::wants_bootsel() && desk.close() {
-                self.bootsel();
-            }
+            self.refuse_bootsel(desk);
             if quit {
                 return;
+            }
+            if self.keyboard.went_silent() {
+                desk.app.notify("キーボードから応答がありません");
             }
             if self.keyboard.take_power() && desk.close() {
                 // 長押しで電源を切る人がいるので、短押しのうちに保存しておく
@@ -191,10 +218,13 @@ async fn main(spawner: Spawner) {
     let Board { lcd, keyboard, battery, mut card, watchdog, crash } = Board::start(spawner).await;
     let mut machine = Machine { painter: Painter::new(lcd), keyboard, alive: watchdog };
     if let Some((reason, before)) = crash {
+        // SD が原因でも理由が分かるよう、先に画面に出す
+        let title = "前回、途中で止まりました";
+        machine.painter.show(title, &reason, "SDカードに記録しています");
         let record = format!("{reason}\n--- 直前のログ\n{before}\n\n");
         let saved = card.open().is_ok() && card.append(CRASH_PATH, record.as_bytes()).is_ok();
         let place = if saved { "\n\n.umbra/crash.txt に記録しました。" } else { "" };
-        machine.confirm("前回、途中で止まりました", &format!("{reason}{place}")).await;
+        machine.confirm(title, &format!("{reason}{place}")).await;
     }
     machine.wait_for_card(&mut card).await;
 

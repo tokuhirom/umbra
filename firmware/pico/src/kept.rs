@@ -11,6 +11,8 @@ const MAX_FAILURES: u32 = 3;
 
 struct Kept {
     magic: u32,
+    /// 動いている間は真。書き込みモードに入るときは偽にするので、止まったのか書き換えたのかが分かる。
+    running: u32,
     /// 起動してすぐに止まった回数。
     failures: u32,
     crash_len: usize,
@@ -33,6 +35,7 @@ fn with<T>(work: impl FnOnce(&mut Kept) -> T) -> T {
         if !valid {
             *kept = Kept {
                 magic: MAGIC,
+                running: 0,
                 failures: 0,
                 crash_len: 0,
                 crash: [0; 512],
@@ -45,15 +48,25 @@ fn with<T>(work: impl FnOnce(&mut Kept) -> T) -> T {
 }
 
 /// 起動するたびに最初に呼ぶ。直せないまま止まり続けているなら、書き込みモードに入る。
-pub fn start() {
-    let failures = with(|kept| {
-        kept.failures += 1;
-        kept.failures
+///
+/// 前回、動いている途中で再起動していたら真を返す。
+pub fn start() -> bool {
+    let (failures, interrupted) = with(|kept| {
+        kept.failures = kept.failures.saturating_add(1);
+        (kept.failures, core::mem::replace(&mut kept.running, 1) == 1)
     });
     if failures > MAX_FAILURES {
-        with(|kept| kept.failures = 0);
         crate::board::enter_bootsel();
     }
+    interrupted
+}
+
+/// 自分から書き込みモードに入る。
+pub fn leave() {
+    with(|kept| {
+        kept.running = 0;
+        kept.failures = 0;
+    });
 }
 
 /// しばらく動いたので、起動には失敗していない。
@@ -150,7 +163,34 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     crash(format_args!("{info}"))
 }
 
-#[cortex_m_rt::exception]
-unsafe fn HardFault(frame: &cortex_m_rt::ExceptionFrame) -> ! {
-    crash(format_args!("HardFault pc={:#010x} lr={:#010x}", frame.pc(), frame.lr()))
+/// スタックがあふれて止まったときも記録できるよう、上限を外し、スタックの先頭に戻してから続ける。
+///
+/// 上限を残したままだと、ここでまたあふれて、何も残さずに固まる。
+#[unsafe(naked)]
+#[unsafe(export_name = "HardFault")]
+unsafe extern "C" fn hard_fault() -> ! {
+    core::arch::naked_asm!(
+        "movs r2, #0",
+        "msr msplim, r2",
+        "mov r3, sp",
+        "ldr r0, [r3, #24]", // 止まった場所 (pc)
+        "ldr r1, [r3, #20]", // 呼び出し元 (lr)
+        "ldr r3, ={top}",
+        "mov sp, r3",
+        "b {report}",
+        top = sym crate::board::_stack_start,
+        report = sym report_hard_fault,
+    )
+}
+
+extern "C" fn report_hard_fault(pc: u32, lr: u32) -> ! {
+    /// CFSR の STKOF。
+    const STACK_OVERFLOW: u32 = 1 << 20;
+    // SAFETY: 読むだけ
+    let status = unsafe { (*cortex_m::peripheral::SCB::PTR).cfsr.read() };
+    if status & STACK_OVERFLOW != 0 {
+        // このとき pc と lr は保存されていないことがある
+        crash(format_args!("スタックがあふれました"))
+    }
+    crash(format_args!("HardFault pc={pc:#010x} lr={lr:#010x} 状態={status:#010x}"))
 }

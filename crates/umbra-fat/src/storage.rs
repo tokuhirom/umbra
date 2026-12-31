@@ -237,7 +237,9 @@ impl<D: BlockDevice> Storage for Fat<D> {
         let (cluster, len) = self.write_after(0, 0, data)?;
         let before = old.as_ref().map_or(0, |entry| entry.cluster);
         self.point(path, old, cluster, len)?;
-        self.release(before)
+        // もう新しい中身に切り替わった。古いほうを空けられなくても、場所が無駄になるだけ
+        self.untidy |= self.release(before).is_err();
+        Ok(())
     }
 
     fn rename(&mut self, from: &str, to: &str) -> Result<bool, Self::Error> {
@@ -251,7 +253,8 @@ impl<D: BlockDevice> Storage for Fat<D> {
         let (dir, name) = split(to);
         let folder = self.folder(dir, true)?;
         self.insert(folder, name, FILE, old.cluster, old.len)?;
-        self.remove(&old)?;
+        // 新しい名前はもうある。古い名前が残っても、次に開いたときに消す
+        self.untidy |= self.remove(&old).is_err();
         Ok(true)
     }
 }

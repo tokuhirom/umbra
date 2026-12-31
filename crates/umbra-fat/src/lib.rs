@@ -95,6 +95,8 @@ pub struct Fat<D> {
     seek: Option<(u32, u32, u32)>,
     /// 書き込んだ日付と時刻。
     stamp: (u16, u16),
+    /// 後片付けに失敗した。
+    untidy: bool,
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> u32 {

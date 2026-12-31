@@ -194,13 +194,15 @@ fn cut_everywhere(
         for power in 0..writes {
             let mut fat = Fat::mount(card.clone()).unwrap();
             fat.device().power = Some(power);
-            assert!(work(&mut fat).is_err());
+            let done = work(&mut fat);
             let mut cut = fat.device().clone();
             cut.power = None;
             cut.check(true);
             let mut fat = Fat::mount(cut).unwrap();
             let now = state(&mut fat);
             seen_before |= now == before;
+            // 成功と返したら、必ず新しいほうになっている
+            assert!(done.is_err() || now == after, "{power}/{writes}");
             assert!(now == before || now == after, "{power}/{writes} {:?}", now.keys());
             fat.device().check(false);
             // そのまま書き続けられる
@@ -242,6 +244,42 @@ fn survives_power_loss_while_renaming() {
         |fat| fat.rename(from, to).map(|_| ()),
         &[from, to],
     );
+}
+
+/// 切り替えたあとの片付けだけに失敗したら、保存は成功とし、開き直しても同じファイルに見える。
+#[test]
+fn a_failed_cleanup_is_not_a_failed_save() {
+    let mut fat = Fat::mount(Card::new(1)).unwrap();
+    fat.replace("a", &[&text(3000, 1)]).unwrap();
+    let card = fat.device().clone();
+    fat.device().writes = 0;
+    fat.replace("a", &[&text(3000, 2)]).unwrap();
+    assert!(!fat.needs_remount());
+    let writes = fat.device().writes;
+
+    let mut fat = Fat::mount(card).unwrap();
+    fat.device().power = Some(writes - 1);
+    fat.replace("a", &[&text(3000, 2)]).unwrap();
+    assert!(fat.needs_remount());
+    let stat = fat.stat("a").unwrap();
+    let mut card = fat.device().clone();
+    card.power = None;
+    let mut fat = Fat::mount(card).unwrap();
+    assert_eq!(fat.stat("a").unwrap(), stat);
+    assert_eq!(read_all(&mut fat, "a"), text(3000, 2));
+}
+
+/// 時計がなくても、PC で付けた日時より古くならない。
+#[test]
+fn never_goes_back_in_time() {
+    let mut fat = Fat::mount(Card::new(1)).unwrap();
+    fat.set_time(umbra_hal::Time { unix: 1_798_681_650, utc_offset_minutes: 540 });
+    fat.replace("a", &[b"PC"]).unwrap();
+    let modified = |fat: &mut Fat<Card>| fat.stat("a").unwrap().unwrap().modified as u32;
+    let mut fat = Fat::mount(fat.device().clone()).unwrap();
+    let before = modified(&mut fat);
+    fat.replace("a", &[b"PicoCalc"]).unwrap();
+    assert!(modified(&mut fat) > before);
 }
 
 #[test]

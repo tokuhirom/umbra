@@ -6,17 +6,18 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_executor::InterruptExecutor;
 use embassy_futures::join::join3;
+use embassy_futures::poll_once;
 use embassy_futures::select::select;
 use embassy_rp::interrupt::{InterruptExt, Priority};
 use embassy_rp::peripherals::USB;
 use embassy_rp::usb::{Driver, InterruptHandler};
 use embassy_rp::{Peri, bind_interrupts, interrupt};
-use embassy_time::Timer;
+use embassy_time::{Duration, Timer};
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
 use embassy_usb::{Builder, Config};
 use static_cell::StaticCell;
 
-use crate::kept;
+use crate::{kept, log};
 
 const PACKET: usize = 64;
 /// この速さで開いて閉じると、書き込みモードに入る。Arduino などと同じ決まり。
@@ -27,7 +28,9 @@ bind_interrupts!(struct Irqs {
 });
 
 static EXECUTOR: InterruptExecutor = InterruptExecutor::new();
-static BOOTSEL: AtomicBool = AtomicBool::new(false);
+static REQUEST: AtomicBool = AtomicBool::new(false);
+/// 主な処理が頼みを受け取るまで待つ長さ。
+const PATIENCE: Duration = Duration::from_secs(5);
 
 #[interrupt]
 unsafe fn SWI_IRQ_0() {
@@ -40,9 +43,11 @@ pub fn start(usb: Peri<'static, USB>) {
     spawner.spawn(run(usb).unwrap());
 }
 
-/// PC から、書き込みモードに入るよう頼まれたか。真なら、保存してから [`crate::board::enter_bootsel`] を呼ぶ。
-pub fn wants_bootsel() -> bool {
-    BOOTSEL.load(Ordering::Relaxed)
+/// PC から、書き込みモードに入るよう頼まれたか。1 度の頼みにつき 1 回だけ真を返す。
+///
+/// 真なら、保存してから [`crate::board::enter_bootsel`] を呼ぶ。保存できなければ、入らずに続けてよい。
+pub fn take_request() -> bool {
+    REQUEST.swap(false, Ordering::Relaxed)
 }
 
 #[embassy_executor::task]
@@ -76,10 +81,18 @@ async fn run(usb: Peri<'static, USB>) {
             sender.wait_connection().await;
             if !sender.dtr() {
                 if sender.line_coding().data_rate() == TOUCH_BAUD {
-                    BOOTSEL.store(true, Ordering::Relaxed);
-                    // 保存が終わるのを待つ。主な処理が止まっていても、書き込みモードには入る
-                    Timer::after_secs(5).await;
-                    crate::board::enter_bootsel();
+                    let _ = poll_once(control.control_changed());
+                    REQUEST.store(true, Ordering::Relaxed);
+                    Timer::after(PATIENCE).await;
+                    // 主な処理が受け取らないのは、止まっているとき。受け取ったのに続いているなら、
+                    // 保存できなかったので、文章を失わないよう入らない
+                    if take_request() {
+                        log!("応答がないので、書き込みモードに入ります");
+                        crate::board::enter_bootsel();
+                    }
+                    // 次に開き直されるまで、同じ頼みをくり返さない
+                    control.control_changed().await;
+                    continue;
                 }
                 // つなぐたびに、残っているログを初めから出す
                 cursor = 0;

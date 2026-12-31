@@ -1,11 +1,14 @@
 //! 起動、メモリ、キーボードと電池、再起動。
 
 use core::cell::RefCell;
+use core::pin::pin;
 use core::sync::atomic::{AtomicUsize, Ordering};
+use core::task::{Context, Poll, Waker};
 
 use embassy_executor::Spawner;
 use embassy_rp::Peri;
-use embassy_rp::i2c::{self, Blocking, I2c};
+use embassy_rp::bind_interrupts;
+use embassy_rp::i2c::{self, Async, I2c};
 use embassy_rp::peripherals::{I2C1, PIN_6, PIN_7};
 use embassy_rp::watchdog::{ResetReason, Watchdog};
 use embassy_time::{Duration, Instant, block_for};
@@ -31,7 +34,7 @@ static STACK_BOTTOM: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "C" {
     static mut __sheap: u8;
-    static _stack_start: u8;
+    pub(crate) static _stack_start: u8;
 }
 
 /// 起動時に 1 度だけ呼ぶ。
@@ -67,6 +70,7 @@ pub fn deepest_stack() -> usize {
 
 /// PC から書き込めるモードで再起動する。
 pub fn enter_bootsel() -> ! {
+    kept::leave();
     embassy_rp::pac::WATCHDOG.ctrl().modify(|w| w.set_enable(false));
     embassy_rp::rom_data::reset_to_usb_boot(0, 0);
     loop {
@@ -87,11 +91,12 @@ pub struct Board {
 impl Board {
     /// 起動して、画面を出せる状態にする。
     pub async fn start(_spawner: Spawner) -> Self {
-        kept::start();
+        let interrupted = kept::start();
         init_memory();
         let p = embassy_rp::init(Default::default());
         let mut watchdog = Watchdog::new(p.WATCHDOG);
-        let timed_out = watchdog.reset_reason() == Some(ResetReason::TimedOut);
+        // UF2 を書き込んだあとの再起動にも見張り役が使われるので、それだけでは決められない
+        let timed_out = interrupted && watchdog.reset_reason() == Some(ResetReason::TimedOut);
         let crash = kept::take_crash()
             .or_else(|| timed_out.then(|| "応答がないので再起動しました".into()))
             .map(|reason| (reason, kept::log_tail(1024)));
@@ -123,7 +128,7 @@ impl Board {
         });
         Self {
             lcd,
-            keyboard: PicoKeyboard { bus, keys: Keys::default(), power: false },
+            keyboard: PicoKeyboard { bus, keys: Keys::default(), power: false, failures: 0 },
             battery: PicoBattery(bus),
             card,
             watchdog: Alive { watchdog, marked: false },
@@ -154,8 +159,27 @@ pub(crate) fn feed_during_io() {
     embassy_rp::pac::WATCHDOG.load().write(|w| w.set_load(PATIENCE.as_micros() as u32));
 }
 
+bind_interrupts!(struct Irqs {
+    I2C1_IRQ => i2c::InterruptHandler<I2C1>;
+});
+
+/// 相手が値を用意するまで待つ長さ。どちらも KotoOS と同じ。
+const KEY_WAIT: Duration = Duration::from_micros(250);
+const BATTERY_WAIT: Duration = Duration::from_millis(16);
+/// 1 回のやりとりにかける時間の上限。2 バイトなら 1 ミリ秒もかからない。
+const BUS_LIMIT: Duration = Duration::from_millis(10);
+/// 続けてこれだけ読めなければ、応答がないと知らせる。
+const SILENT: u32 = 20;
+
+#[derive(Debug)]
+pub enum BusError {
+    I2c(i2c::Error),
+    /// 相手がクロックの線を下げたまま止まった。
+    TimedOut,
+}
+
 /// キーボードを受け持つマイコンとの I2C。電池も同じ相手から読む。
-pub struct Bus(RefCell<I2c<'static, I2C1, Blocking>>);
+pub struct Bus(RefCell<I2c<'static, I2C1, Async>>);
 
 impl Bus {
     fn new(
@@ -164,19 +188,46 @@ impl Bus {
         data: Peri<'static, PIN_6>,
     ) -> &'static Self {
         static BUS: StaticCell<Bus> = StaticCell::new();
-        let mut config = i2c::Config::default();
-        config.frequency = 100_000;
-        BUS.init(Self(RefCell::new(I2c::new_blocking(i2c, clock, data, config))))
+        BUS.init(Self(RefCell::new(connect(i2c, clock, data))))
     }
 
-    fn read(&self, register: u8) -> Result<[u8; 2], i2c::Error> {
+    fn read(&self, register: u8, wait: Duration) -> Result<[u8; 2], BusError> {
         let mut i2c = self.0.borrow_mut();
         let mut value = [0; 2];
-        i2c.blocking_write(ADDRESS, &[register])?;
-        // 相手が値を用意するまで待つ。KotoOS と同じ長さ
-        block_for(Duration::from_micros(250));
-        i2c.blocking_read(ADDRESS, &mut value)?;
-        Ok(value)
+        let result = limited(i2c.write_async(ADDRESS, [register])).and_then(|()| {
+            block_for(wait);
+            limited(i2c.read_async(ADDRESS, &mut value))
+        });
+        if matches!(result, Err(BusError::TimedOut)) {
+            // SAFETY: 古いほうは、この代入で使い終わる
+            *i2c = unsafe { connect(I2C1::steal(), PIN_7::steal(), PIN_6::steal()) };
+        }
+        result.map(|()| value)
+    }
+}
+
+fn connect(
+    i2c: Peri<'static, I2C1>,
+    clock: Peri<'static, PIN_7>,
+    data: Peri<'static, PIN_6>,
+) -> I2c<'static, I2C1, Async> {
+    let mut config = i2c::Config::default();
+    config.frequency = 100_000;
+    I2c::new_async(i2c, clock, data, Irqs, config)
+}
+
+/// 終わるまで待つ。embassy の待たずに読み書きする関数は時間の上限を持たないので、上限を過ぎたらやめる。
+fn limited(work: impl Future<Output = Result<(), i2c::Error>>) -> Result<(), BusError> {
+    let mut work = pin!(work);
+    let mut context = Context::from_waker(Waker::noop());
+    let start = Instant::now();
+    loop {
+        if let Poll::Ready(result) = work.as_mut().poll(&mut context) {
+            return result.map_err(BusError::I2c);
+        }
+        if start.elapsed() > BUS_LIMIT {
+            return Err(BusError::TimedOut);
+        }
     }
 }
 
@@ -184,16 +235,33 @@ pub struct PicoKeyboard {
     bus: &'static Bus,
     keys: Keys,
     power: bool,
+    /// 続けて読めなかった回数。
+    failures: u32,
 }
 
 impl PicoKeyboard {
     /// 読んだままの 2 バイト (状態、番号)。
-    pub fn raw(&mut self) -> Result<[u8; 2], i2c::Error> {
-        stats::timed(Kind::KeyRead, 1, || self.bus.read(FIFO)).0
+    pub fn raw(&mut self) -> Result<[u8; 2], BusError> {
+        let raw = stats::timed(Kind::KeyRead, 1, || self.bus.read(FIFO, KEY_WAIT)).0;
+        match &raw {
+            Ok(_) => self.failures = 0,
+            Err(e) => {
+                self.failures = self.failures.saturating_add(1);
+                if self.failures == SILENT {
+                    log!("キーボードから応答がありません: {e:?}");
+                }
+            }
+        }
+        raw
     }
 
-    pub fn version(&self) -> Result<(u8, u8), i2c::Error> {
-        self.bus.read(VERSION).map(version)
+    /// 応答がない状態が続いたか。続いている間に 1 回だけ真になる。
+    pub fn went_silent(&self) -> bool {
+        self.failures == SILENT
+    }
+
+    pub fn version(&self) -> Result<(u8, u8), BusError> {
+        self.bus.read(VERSION, KEY_WAIT).map(version)
     }
 
     /// 電源ボタンが短く押されたか。
@@ -207,9 +275,9 @@ impl PicoKeyboard {
 }
 
 impl Keyboard for PicoKeyboard {
-    type Error = i2c::Error;
+    type Error = BusError;
 
-    fn poll(&mut self) -> Result<Option<KeyEvent>, i2c::Error> {
+    fn poll(&mut self) -> Result<Option<KeyEvent>, BusError> {
         loop {
             let raw = self.raw()?;
             match self.keys.read(raw) {
@@ -228,9 +296,9 @@ impl Keyboard for PicoKeyboard {
 pub struct PicoBattery(&'static Bus);
 
 impl Battery for PicoBattery {
-    type Error = i2c::Error;
+    type Error = BusError;
 
-    fn charge(&mut self) -> Result<Option<Charge>, i2c::Error> {
-        self.0.read(BATTERY).map(charge)
+    fn charge(&mut self) -> Result<Option<Charge>, BusError> {
+        self.0.read(BATTERY, BATTERY_WAIT).map(charge)
     }
 }
