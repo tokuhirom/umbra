@@ -1,36 +1,65 @@
 # Umbra
 
-PicoCalc を、静かに文章を書くための専用端末にするファームウェアです。
-まだ実機では動きません。いまは PC 上のシミュレータで IME とエディタを検証する段階です。
+[PicoCalc](https://www.clockworkpi.com/picocalc) を、静かに文章を書くための専用端末にするファームウェアです。
+ポメラやワープロのように、電源を入れたら続きを書ける道具を目指しています。
+
+- 日本語入力を内蔵する。小さなマイコンのメモリに収まる辞書で、連文節変換をする。
+- 書くことに絞る。ゲームやアプリの実行環境は作らない。
+- 書いた原稿は、BLE で Android の Obsidian に送る。
+
+<img src="docs/images/screen.png" width="320" alt="Umbra の画面。本文の下で「静かな場所で文章を書く」を変換している">
+
+シミュレータの画面 (2MB の辞書を使用)
+
+## 今の状態
+
+> [!WARNING]
+> **実機では動作未検証です。** PicoCalc に書き込めるプログラムもまだありません。いま使えるのは PC とブラウザのシミュレータです。
+
+| 部分 | 状態 |
+| --- | --- |
+| 日本語入力、エディタ、ファイルの管理 | シミュレータで動く。実機では動作未検証 |
+| PicoCalc 用のファームウェア | 未作成。Raspberry Pi Pico 2 W (Flash 4MB) を想定し、[大きさだけを測っている](docs/adr/0019-flash-budget.md) |
+| Android の受信アプリ | エミュレータと仮想の BLE で、CI で確かめている。本物のスマホと Bluetooth では動作未検証 |
+| 実機での速さと電池の持ち | 速さは[推定値](docs/adr/0024-device-pace.md)だけ。電池は未測定 |
+
+## できること
+
+- ローマ字入力、連文節変換、文節の移動と伸縮、カタカナ変換
+- 直した変換の学習、ユーザー辞書
+- 元に戻す、やり直し、行頭と行末の禁則処理
+- 自動保存。次に開いたときは続きから始まる
+- 保管フォルダの中のファイルの切り替え、作成、名前の変更、削除
+- 開いている文章の検索と、保管フォルダ全体の検索
+- 原稿、名前の変更、削除を Android に送る同期
+
+1 つのファイルは 128KB (日本語で約 4 万字) までです。
 
 ## 試す
 
+いちばん手軽なのは、ブラウザで動く [Web 版](https://tokuhirom.github.io/umbra/)です。本物の辞書が入っていて、スマホでも画面の
+キーボードで打てます。文章はブラウザの中にだけ保存します。Android への同期はできません。
+
+PC (Linux、X11 か XWayland) では、[Rust](https://rustup.rs/) を入れて次のように動かします。
+
 ```console
-$ cargo run --release -p umbra-sim -- ~/notes
-$ cargo run -p umbra-sim -- --terminal memo.md
-$ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><enter>'
+$ tools/build-dict.sh target/dict 2000000:512
+$ cargo run --release -p umbra-sim -- --dict target/dict/2000000-512.umd ~/notes
 ```
 
-1 つ目は、実機と同じ 320×320 の画面を 2 倍に拡大したウィンドウで開きます (Linux、X11 か XWayland)。
-拡大率は `--scale 1`、`2`、`4` で選べます。2 つ目は端末で動きます (40 桁 × 22 行以上)。3 つ目はキー列を流し、
-キーごとの状態と描き直した矩形、最後の画面を表示します。
+1 つ目は [Mozc](https://github.com/google/mozc) の公開データから 2MB の辞書を作ります。`--dict` を省くと、40 語ほどの
+[仮の辞書](crates/umbra-ime/src/mock.rs)で動きます。2 つ目は `~/notes` を保管フォルダにして、実機と同じ 320×320 の画面を
+2 倍のウィンドウで開きます。フォルダがないとファイル名とみなすので、先に作っておいてください。
 
-ブラウザで動く [Web 版](https://tokuhirom.github.io/umbra/)もあります (`main` から公開)。
+| オプション | 働き |
+| --- | --- |
+| `--scale 1` | 拡大率。`1`、`2`、`4` |
+| `--terminal` | ウィンドウの代わりに端末で動かす (40 桁 × 22 行以上) |
+| `--pace typical` | 実機でかかりそうな時間を見積もり、そのぶん遅らせる。`slow` は遅め |
 
-フォルダを指定すると、その中の `.md` と `.txt` を切り替えて書け、次に開いたときは続きから始まります。
+ほかのオプションは `--help` で見られます。
 
-文章は書き換えて 5 秒後に自動で保存し、ファイルを切り替えるときや終わるときにも保存します。すぐ保存するには `Esc` に
-続けて `s` を押します。ほかのソフトが同じファイルを書き換えていたら、上書きせず `memo 2.md` のような別名で保存します。
-
-最上部の右側は、入力モード、同期、電池、時計です。同期は `送--` (未設定)、`未送`、`送中`、`送済`、`送×` (失敗) で、
-電池の `+` は充電中です。シミュレータの時計は PC の時刻で、電池と同期は仮の値です。`--battery 9` や `--sync done` で
-変えられます ([ADR 0021](docs/adr/0021-status-line-meters.md))。
-
-`Esc` に続けて `y` を押すと、書いた原稿を Android のスマホに送ります。シミュレータでの使い方は
-「スマホの Obsidian に送る」にあります。
-
-何も指定しないと、辞書は 40 語ほどのモックです (実際の辞書は「変換辞書を作って質を測る」)。入っている語は
-[`mock.rs`](crates/umbra-ime/src/mock.rs) を見てください。
+## 使い方
 
 | キー | 未入力のとき | 読みの入力中 | 変換中 |
 | --- | --- | --- | --- |
@@ -43,34 +72,55 @@ $ cargo run -p umbra-sim -- --script 'kokodehakimonowonugu<space><tab><right><en
 | `F4` | - | カタカナに変換 | カタカナ / ひらがな |
 | `F1` (`Ctrl+Space`) | あ / A の切り替え | 確定して切り替え | 確定して切り替え |
 
-ファイルの一覧は `Esc` に続けて `o` です。`↑` `↓` で選び、`Enter` で開きます。`←` で上のフォルダに戻ります。
-新しいファイルは `Esc` に続けて `n` で、名前を打って `Enter` を押すと、開いているファイルと同じフォルダに作ります。
-名前が空なら「無題」になります。
-
-一覧で `r` を押すと名前を変え、`d` を押すと消します。消したものは保管フォルダの `.trash` に移るだけなので、PC などで
-取り出せます。同期すると、スマホの側でも `.trash` に移ります。スマホで書き換えていたものは残します。
-
-一覧で `f` を押して語を打つと、保管フォルダのすべての文章から探します。見つかったファイルが順に出るので、`Enter` で開くと、
-その語の場所に移ります。
-
-本文の検索は `Esc` に続けて `f` です。探す語も本文と同じように変換して打ち、`Enter` で探します。見つかったら `↓` `↑` で
-次と前へ移り、`Enter` でその場所の編集に、`Esc` で探す前の場所に戻ります。何も打たずに `Enter` を押すと、前と同じ語を探します。
-
-直した変換は覚えて、次から出やすくします。ユーザー辞書への登録は `Esc` に続けて `w` です。語、読みの順に打ちます。
-語を空のまま `Enter` を押すと登録した語の一覧が開き、本文と同じように直せます。どちらも保管フォルダの `.umbra/` に
-タブ区切りのテキストで置きます (`learned.tsv` と `words.tsv`)。シミュレータでファイルを 1 つだけ開いたときは、
-学習を保存しません。
-
 `Tab`、`F1`、`F4` の割り当ては仮のものです。シミュレータでは、`F2` で変換方式、`F3` で辞書も切り替えられます
-(「変換辞書を作って質を測る」)。
+([指定のしかた](docs/development.md#変換辞書を作って質を測る))。
 
-## スマホの Obsidian に送る
+### コマンド
 
-PicoCalc で書いた原稿を、Android の[受信アプリ](android/app)が Obsidian の保管庫 (Vault) に保存します。Android 13 以降で
-動きます。PicoCalc 側のプログラムはまだないので、いまはシミュレータから送ります。
+未入力のときに `Esc` を押し、続けて次のキーを押します。
+
+| キー | 働き |
+| --- | --- |
+| `o` | ファイルの一覧 |
+| `n` | 新しいファイル。開いているファイルと同じフォルダに作る。名前が空なら「無題」 |
+| `f` | 本文の検索。`↓` `↑` で次と前、`Enter` でその場所の編集、`Esc` で元の場所に戻る |
+| `w` | ユーザー辞書への登録。語、読みの順に打つ。語が空なら、登録した語の一覧を開いて直せる |
+| `u` `r` | 元に戻す、やり直し。続けて押せる |
+| `s` | すぐ保存する |
+| `y` | Android に送る |
+| `q` | 終わる |
+
+ファイルの一覧では、`↑` `↓` で選んで `Enter` で開き、`←` で上のフォルダに戻ります。次のキーも使えます。
+
+| キー | 働き |
+| --- | --- |
+| `n` | 新しいファイル |
+| `r` | 名前の変更 |
+| `d` | 削除。`y` を押すと消す |
+| `f` | 保管フォルダのすべての文章から探す。`Enter` で、見つかった場所を開く |
+
+### 保存
+
+- 使うのは `.md` と `.txt` です。書き換えて 5 秒後と、ファイルを切り替えるとき、終わるときに保存します。
+- ほかのソフトが同じファイルを書き換えていたら、上書きせず `memo 2.md` のような別名で保存します。
+- 消したファイルは保管フォルダの `.trash` に移るだけなので、PC などで取り出せます。
+- 学習した変換とユーザー辞書は、保管フォルダの `.umbra/` にタブ区切りのテキスト (`learned.tsv` と `words.tsv`) で置きます。
+  シミュレータでファイルを 1 つだけ開いたときは、学習を保存しません。
+
+### 最上部の表示
+
+右側に、入力モード、同期、電池、時計が並びます。同期は `送--` (未設定)、`未送`、`送中`、`送済`、`送×` (失敗) で、電池の `+` は
+充電中です。シミュレータの電池は仮の値です。同期も、下の手順で `--link` を付けないかぎり仮の値です。
+
+## Android の Obsidian に送る
+
+PicoCalc で書いた原稿を、Android 13 以降で動く[受信アプリ](android/app)が Obsidian の保管庫 (Vault) に保存します。
+PicoCalc 用のプログラムがまだないので、いまは Bluetooth のある Linux の PC で、シミュレータから送ります。
+**この手順は、本物のスマホと PC の Bluetooth では動作未検証です。**
 
 1. アプリを入れる。[Android の CI](https://github.com/tokuhirom/umbra/actions/workflows/android.yml) の実行結果にある
    `umbra-receiver` を展開した APK か、Android SDK のある PC で `cd android && ./gradlew :app:installDebug` を使う。
+   CI の APK は署名が毎回変わるので、入れ替えるときは先に古いものをアンインストールする。
 2. 「受け取る」をオンにし、保管庫か、その中のフォルダを選ぶ。保管庫は、Obsidian で「デバイスのストレージ」に作ったもの。
 3. Bluetooth のある Linux の PC で、Bluetooth を止めてからシミュレータを動かし、`Esc` `y` を押す。
 
@@ -85,9 +135,13 @@ $ sudo systemctl start bluetooth
 シミュレータの中から `sudo` を呼ぶので、先に `sudo -v` でパスワードを済ませておきます。止めている間、PC のほかの Bluetooth 機器は
 使えません。初めてつなぐときは、スマホにペアリングを許可するかを尋ねる画面か通知が出ます。
 
-スマホ側で書き換えた原稿は上書きせず、`memo (PicoCalc).md` のような別の名前で保存します。
+スマホ側で書き換えた原稿は上書きせず、`memo (PicoCalc).md` のような別の名前で保存します。PicoCalc 側で消したものは
+保管庫の `.trash` に移しますが、スマホ側で書き換えていれば残します。
 
-## クレート
+## 仕組み
+
+本体は `no_std` の Rust で、実機で動かすクレートは外部クレートに依存していません。同じアプリ本体 (`umbra-app`) を、
+シミュレータと Web 版でも動かしています。
 
 | クレート | 役割 | `no_std` | `alloc` |
 | --- | --- | --- | --- |
@@ -104,107 +158,19 @@ $ sudo systemctl start bluetooth
 | `umbra-dictgen` | Mozc の公開辞書を縮めるツールと、変換の質の測定 (PC 用) | - | - |
 | `umbra-heap-test` | アプリが使うヒープの最大量の測定 (PC 用) | - | - |
 
-実機で動かすクレートは外部クレートに依存していません。シミュレータだけ、ウィンドウの表示に `minifb` を使います。
-変換方式は `umbra-ime` の `Converter` トレイトで
-差し替えられます。
-
-## 技術選定
-
-決めたことと理由は [`docs/adr/`](docs/adr/README.md) にあります。
+技術選定とその理由は [ADR](docs/adr/README.md)、同期の決まりは[同期の形式と手順](docs/sync-protocol.md)、変換の質を測った結果は
+[報告書](docs/reports/2026-12-30-dictionary-size.md)にあります。
 
 ## 開発
 
 ```console
 $ cargo test
 $ cargo clippy --all-targets
-$ rustup target add thumbv7em-none-eabi
-$ cargo check --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-files -p umbra-app -p umbra-gate
 ```
 
-最後のコマンドは `std` のないターゲットでビルドできることの確認です。
-
-### Flash と RAM の使用量を測る
-
-```console
-$ rustup target add thumbv8m.main-none-eabihf
-$ tools/measure-size.py
-```
-
-Pico 2 W 向けに、BLE まで組み込んだ計測用のプログラム (`firmware/size-probe`) をビルドして、機能ごとの大きさを
-表にします。実機で動かすためのものではありません。PR では、マージ先からの変化が自動でコメントされます。
-前提と結果は [ADR 0019](docs/adr/0019-flash-budget.md) にあります。
-
-### Android との同期
-
-[`android/gate`](android/gate) は受け取って保存する判断、[`android/app`](android/app) は BLE と画面です。形式と手順は
-[同期の形式と手順](docs/sync-protocol.md)にあります。`gate` のテストは JDK 21 だけで動き、`app` には Android SDK が要ります。
-
-```console
-$ UMBRA_TRACES=/tmp/traces.txt cargo test -p umbra-gate
-$ cd android && UMBRA_TRACES=/tmp/traces.txt ./gradlew :gate:test
-```
-
-1 つ目は、欠けや切断だらけの仮想の通信路で両側 (どちらも Rust) をつなぎ、起きたやりとりを書き出します。2 つ目は、
-それと[共通のテストデータ](testdata/sync/README.md)を、Kotlin の実装で再生します。
-
-[`android/e2e`](android/e2e) は、シミュレータで書いた原稿が仮想の BLE を通り、エミュレータのアプリに届くことを確かめます。
-PR ごとに CI で動きます。
-
-### 変換辞書を作って質を測る
-
-```console
-$ git clone --depth 1 https://github.com/google/mozc
-$ git clone --depth 1 https://github.com/UniversalDependencies/UD_Japanese-GSD
-$ mkdir -p target/dict
-$ cargo run --release -p umbra-dictgen -- build mozc/src/data/dictionary_oss target/dict 2000000:512
-$ python3 tools/prepare-eval.py gsd-test UD_Japanese-GSD > target/dict/gsd.tsv
-$ cargo run --release -p umbra-dictgen -- eval target/dict/2000000-512.umd lattice target/dict/gsd.tsv
-```
-
-評価文は CC BY-SA のため同梱していません。測定の条件と結果は
-[報告書](docs/reports/2026-12-30-dictionary-size.md)、判断は [ADR 0011](docs/adr/0011-mozc-dictionary-in-2mb.md) にあります。
-
-元のコストのままではおかしな変換になる語は、[`adjust.tsv`](crates/umbra-dictgen/src/adjust.tsv) でコストを直します。
-
-学習しながら書いたときの質は `learn` で測ります ([ADR 0017](docs/adr/0017-bounded-learning.md))。結果が変わった件を
-標準出力に、集計を標準エラー出力に書きます。
-
-```console
-$ cargo run --release -p umbra-dictgen -- learn target/dict/2000000-512.umd lattice target/dict/gsd.tsv > changed.tsv
-```
-
-できた辞書はシミュレータで使えます。`--method` で変換方式を指定し、`--sd` を付けると語の本体を SD カードに
-置いたものとします。SD を読んだ回数はウィンドウの題名に出ます。
-`--dict` と `--method` は繰り返し指定でき、変換中に `F3` や `F2` を押すと、同じ読みを別の辞書や方式で変換し直します。
-
-```console
-$ cargo run --release -p umbra-sim -- --dict target/dict/2000000-512.umd --method lattice --method open300 memo.md
-$ cargo run --release -p umbra-sim -- --dict target/dict/6500000-512.umd --sd --pace typical memo.md
-```
-
-`--pace` を付けると、キーの読み取り、計算、画面の転送、SD カードの読み書きに実機でかかる時間を見積もり、
-そのぶん表示を遅らせます。`typical` (ふつう) と `slow` (遅め) があります。実機で測った値ではありません。
-見積もり方は [ADR 0024](docs/adr/0024-device-pace.md) にあります。
-
-描き直す量や SD の読み書きは、CI で `crates/umbra-sim/tests/golden/work.txt` と比べています。
-意図して変えたときは、記録を書き直して差を確かめてください。
-
-```console
-$ UMBRA_UPDATE=1 cargo test -p umbra-sim --test work
-```
-
-### Web 版
-
-```console
-$ rustup target add wasm32-unknown-unknown
-$ tools/build-web.sh
-$ python3 -m http.server -d target/web
-```
-
-辞書の元データ (Mozc) を取ってきて、2MB、6.5MB、10MB の辞書も作ります。`main` に入ると GitHub Actions が
-同じものを GitHub Pages に出します。最初に 1 度だけ、リポジトリの Settings > Pages で Source を
-「GitHub Actions」にしておきます。
+`no_std` の確認、Flash と RAM の測定、Android のテスト、辞書の作成と評価、Web 版のビルドは[開発の手引き](docs/development.md)にあります。
 
 ## ライセンス
 
-[MIT](LICENSE)。同梱のフォントは[東雲フォント](crates/umbra-draw/fonts/README.md)です。
+[MIT](LICENSE)。同梱のフォントは[東雲フォント](crates/umbra-draw/fonts/README.md)です。変換辞書は Mozc の公開データから作るもので、
+リポジトリには入れていません。

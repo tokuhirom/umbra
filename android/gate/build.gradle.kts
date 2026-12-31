@@ -16,7 +16,7 @@ tasks.test {
     val testdata = rootDir.resolve("../testdata/sync")
     inputs.dir(testdata)
     systemProperty("umbra.testdata", testdata.path)
-    // Rust のテストが書き出したやりとり。README.md の「開発」を参照
+    // Rust のテストが書き出したやりとり。docs/development.md を参照
     System.getenv("UMBRA_TRACES")?.let { inputs.file(it) }
     testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
