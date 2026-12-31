@@ -3,6 +3,9 @@ use alloc::vec::Vec;
 use crate::message::Error;
 use crate::sha256::{Digest, sha256};
 
+/// 消したことを伝えるときに、本文の SHA-256 の代わりに置く値。本文は空にする。
+pub const DELETED: Digest = [0; 32];
+
 /// 送るデータの先頭に付ける、原稿の情報。この直後に本文が続く。
 ///
 /// 形式は digest(32) 件数(1) known(32×件数) path_len(2) path の順。
@@ -10,9 +13,9 @@ use crate::sha256::{Digest, sha256};
 pub struct Head<'a> {
     /// Vault のルートからの相対パス。区切りは `/`。
     pub path: &'a str,
-    /// 本文の SHA-256。
+    /// 本文の SHA-256 か、[`DELETED`]。
     pub digest: Digest,
-    /// 上書きしてよい内容の SHA-256。この原稿の元になった、以前の内容。
+    /// 上書きするか消してよい内容の SHA-256。この原稿の元になった、以前の内容。
     pub known: Vec<Digest>,
 }
 

@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use umbra_hal::Storage;
 
 use crate::WINDOW;
-use crate::head::{Head, transfer_id};
+use crate::head::{DELETED, Head, transfer_id};
 use crate::message::{Error, MIN_WRITE_LEN, Message, Reason};
 use crate::sha256::{Digest, digest_file};
 use crate::unsent::Unsent;
@@ -50,6 +50,10 @@ pub enum Event {
     Saved {
         renamed: bool,
     },
+    /// 相手に消してもらった。`kept` なら、相手側で書き換えられていたので残っている。
+    Deleted {
+        kept: bool,
+    },
     Refused(Reason),
 }
 
@@ -69,7 +73,8 @@ struct Transfer {
     id: u64,
     path: String,
     revision: u32,
-    digest: Digest,
+    /// 消したことを伝えるなら `None`。
+    digest: Option<Digest>,
     head: Vec<u8>,
     total: u32,
     /// 相手がここまで受け取った。
@@ -159,8 +164,8 @@ impl Uplink {
                             Message::Data { id: t.id, offset: t.next, payload: &payload[..len] };
                         let len_out = encode(data, out);
                         t.next += len as u32;
-                        if t.next == t.total {
-                            unsent.may_arrive(storage, self.index, t.digest)?;
+                        if let Some(digest) = t.digest.filter(|_| t.next == t.total) {
+                            unsent.may_arrive(storage, &t.path, digest)?;
                         }
                         self.deadline = Some(now + TIMEOUT);
                         return Ok(Step::Send(len_out));
@@ -229,10 +234,14 @@ impl Uplink {
             }
             Message::Saved { id, renamed } if id == t.id => {
                 let before = unsent.len();
-                unsent.delivered(storage, self.index, t.digest, t.revision)?;
+                unsent.delivered(storage, &t.path, t.digest, t.revision)?;
+                let deleted = t.digest.is_none();
                 // 送っている間に書き換えた分は、次の接続で送る
                 self.go_to(self.index + usize::from(unsent.len() == before));
-                Ok(Some(Event::Saved { renamed }))
+                Ok(Some(match deleted {
+                    true => Event::Deleted { kept: renamed },
+                    false => Event::Saved { renamed },
+                }))
             }
             Message::Refused { id, reason } if id == t.id => {
                 self.go_to(self.index + 1);
@@ -287,14 +296,17 @@ impl Uplink {
             self.phase = Phase::Ended(End::Finished);
             return Ok(());
         };
-        let Some((digest, len)) = digest_file(storage, &entry.path)? else {
-            // 書く前に電源が落ちたか、カードから消された
-            return unsent.remove(storage, self.index);
+        let (digest, len) = match digest_file(storage, &entry.path)? {
+            Some((digest, _)) if entry.settled(&digest) => {
+                return unsent.remove(storage, self.index);
+            }
+            Some((digest, len)) => (Some(digest), len),
+            None if entry.deleted && entry.may_be_there() => (None, 0),
+            // 書く前に電源が落ちたか、Umbra の外でカードから消された
+            None => return unsent.remove(storage, self.index),
         };
-        if entry.settled(&digest) {
-            return unsent.remove(storage, self.index);
-        }
-        let head = Head { path: &entry.path, digest, known: entry.known(&digest) }.encode();
+        let shown = digest.unwrap_or(DELETED);
+        let head = Head { path: &entry.path, digest: shown, known: entry.known(&shown) }.encode();
         let head = head.unwrap_or_default();
         let total = u32::try_from(len + head.len() as u64).unwrap_or_default();
         if head.is_empty() || total == 0 {

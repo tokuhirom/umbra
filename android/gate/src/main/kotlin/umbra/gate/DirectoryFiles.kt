@@ -24,4 +24,10 @@ class DirectoryFiles(private val root: File) : Files {
     override fun append(path: String, data: ByteArray) {
         FileOutputStream(root.resolve(path), true).use { it.write(data) }
     }
+
+    override fun move(from: String, to: String) {
+        val target = root.resolve(to)
+        target.parentFile.mkdirs()
+        NioFiles.move(root.resolve(from).toPath(), target.toPath())
+    }
 }

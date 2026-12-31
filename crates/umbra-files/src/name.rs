@@ -23,6 +23,11 @@ pub fn file_name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
+/// 拡張子を除いたファイル名。
+pub fn stem(path: &str) -> &str {
+    split_extension(file_name(path)).0
+}
+
 pub fn join(dir: &str, name: &str) -> String {
     if dir.is_empty() { name.into() } else { format!("{dir}/{name}") }
 }
@@ -33,7 +38,7 @@ pub(crate) fn is_text(name: &str) -> bool {
 }
 
 /// 名前と、`.md` か `.txt` の拡張子に分ける。
-fn split_extension(name: &str) -> (&str, Option<&str>) {
+pub(crate) fn split_extension(name: &str) -> (&str, Option<&str>) {
     match name.rsplit_once('.') {
         Some((stem, e)) if e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("txt") => {
             (stem, Some(e))
@@ -55,6 +60,16 @@ pub(crate) fn normalize(input: &str) -> Result<String, NameError> {
         return Err(NameError::TooLong);
     }
     Ok(if name.is_empty() || is_text(name) { name.into() } else { format!("{name}.md") })
+}
+
+/// `path` の新しいパス。拡張子を打たなければ、元のものを付ける。
+pub(crate) fn renamed(path: &str, input: &str) -> Result<String, NameError> {
+    let extension = split_extension(file_name(path)).1;
+    let name = match extension {
+        Some(extension) if !is_text(input.trim()) => format!("{}.{extension}", input.trim()),
+        _ => input.into(),
+    };
+    Ok(join(parent(path), &normalize(&name)?))
 }
 
 /// `memo.md` から `memo 2.md` のような名前を作る。

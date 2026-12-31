@@ -19,4 +19,12 @@ interface Files {
 
     @Throws(IOException::class)
     fun append(path: String, data: ByteArray)
+
+    /**
+     * ファイルを移す。[to] にはまだ何もないこと。途中のフォルダがなければ作る。
+     *
+     * 途中で止まると両方に残ってもよいが、[to] に全文を書き終えるまで [from] を消さないこと。
+     */
+    @Throws(IOException::class)
+    fun move(from: String, to: String)
 }

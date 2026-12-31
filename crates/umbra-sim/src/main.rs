@@ -147,6 +147,9 @@ fn run_script(mut session: Session, script: &str) -> Result<(), String> {
             break;
         }
     }
+    while session.is_searching() {
+        session.tick();
+    }
     let syncing = session.is_syncing();
     while session.is_syncing() {
         session.tick();

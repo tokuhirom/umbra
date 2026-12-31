@@ -72,6 +72,16 @@ impl<S: Storage> Storage for Tracked<S> {
         self.mark(path);
         self.storage.replace(path, data)
     }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<bool, S::Error> {
+        if self.storage.stat(to)?.is_some() {
+            return Ok(false);
+        }
+        if let Some((unsent, storage)) = self.unsent() {
+            let _ = unsent.rename(storage, from, to);
+        }
+        self.storage.rename(from, to)
+    }
 }
 
 /// 1 回の同期。
@@ -79,6 +89,8 @@ struct Session {
     uplink: Uplink,
     connected: bool,
     renamed: bool,
+    /// 消したものが、相手側では書き換えられていて残った。
+    kept: bool,
     refused: bool,
 }
 
@@ -97,7 +109,8 @@ pub(crate) struct Outgoing {
 impl Outgoing {
     pub fn start(&mut self) {
         let uplink = Uplink::new();
-        self.session = Some(Session { uplink, connected: false, renamed: false, refused: false });
+        self.session =
+            Some(Session { uplink, connected: false, renamed: false, kept: false, refused: false });
     }
 
     pub fn is_active(&self) -> bool {
@@ -156,6 +169,7 @@ impl Outgoing {
                         self.time = Some(Time { unix, utc_offset_minutes });
                     }
                     Ok(Some(Event::Saved { renamed })) => session.renamed |= renamed,
+                    Ok(Some(Event::Deleted { kept })) => session.kept |= kept,
                     Ok(Some(Event::Refused(_))) => session.refused = true,
                     Err(_) => return self.fail("カードを読み書きできず、同期できません"),
                 }
@@ -185,6 +199,8 @@ impl Outgoing {
                     }
                     self.report = Some(if session.renamed {
                         "スマホ側と違うので、別の名前で送りました"
+                    } else if session.kept {
+                        "スマホで書き換えた原稿は残しました"
                     } else if unsent.is_empty() {
                         "同期しました"
                     } else {

@@ -37,6 +37,15 @@ class VaultFiles(private val resolver: ContentResolver, private val tree: Uri) :
 
     override fun append(path: String, data: ByteArray) = throw UnsupportedOperationException()
 
+    /** 移す操作に対応しない保管場所もあるので、写してから消す。 */
+    override fun move(from: String, to: String) = attempt {
+        val file = find(from) ?: throw IOException("$from is missing")
+        val data = read(from)
+        replace(to, data ?: throw IOException("$from is missing"))
+        if (!data.contentEquals(read(to))) throw IOException("cannot copy $from")
+        if (!DocumentsContract.deleteDocument(resolver, uri(file))) throw IOException("cannot delete $from")
+    }
+
     private fun uri(entry: Entry) = DocumentsContract.buildDocumentUriUsingTree(tree, entry.id)
 
     private fun find(path: String): Entry? =

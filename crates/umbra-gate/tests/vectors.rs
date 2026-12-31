@@ -7,7 +7,7 @@ mod common;
 use common::{Disk, Trace, escape, hex};
 use umbra_gate::{Gate, MAX_TOTAL};
 use umbra_hal::Storage;
-use umbra_sync::{Error, Head, Message, Reason, Step, Unsent, Uplink, crc32, sha256};
+use umbra_sync::{DELETED, Error, Head, Message, Reason, Step, Unsent, Uplink, crc32, sha256};
 
 fn check(name: &str, text: &str) {
     let path = format!("{}/../../testdata/sync/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -134,6 +134,11 @@ impl<'a> Case<'a> {
     fn write(&mut self, path: &str, text: &str) {
         self.unsent.mark(&mut self.card, path).unwrap();
         self.card.replace(path, &[text.as_bytes()]).unwrap();
+    }
+
+    fn rename(&mut self, from: &str, to: &str) {
+        self.unsent.rename(&mut self.card, from, to).unwrap();
+        assert!(self.card.rename(from, to).unwrap());
     }
 
     fn vault_edit(&mut self, path: &str, text: &str) {
@@ -301,6 +306,41 @@ fn receiving() {
     c.vault.restore_power();
     c.restart();
     c.connect(ALL);
+    c.end();
+
+    let mut c = Case::new(t, "消したものは .trash に移し、名前を変えたものは新しい名前で受け取る");
+    c.write("日記/a.md", "一");
+    c.write("b.md", "二");
+    c.connect(ALL);
+    c.rename("日記/a.md", ".trash/日記/a.md");
+    c.rename("b.md", "c.md");
+    c.connect(ALL);
+    c.write("日記/a.md", "書き直し");
+    c.connect(ALL);
+    c.rename("日記/a.md", ".trash/日記/a 2.md");
+    c.connect(ALL);
+    c.end();
+
+    let mut c = Case::new(t, "Vault で書き換えられていたら消さず、残っていると知らせる");
+    c.write("a.md", "一");
+    c.connect(ALL);
+    c.vault_edit("a.md", "Obsidian で書いた");
+    c.rename("a.md", ".trash/a.md");
+    c.connect(ALL);
+    c.write("b.md", "二");
+    c.connect(ALL);
+    c.trace.line("delete b.md");
+    c.vault.delete("b.md");
+    c.rename("b.md", ".trash/b.md");
+    c.connect(ALL);
+    c.end();
+
+    let mut c = Case::new(t, "消したという知らせに本文が付いていたら、受け取らない");
+    let head = Head { path: "a.md", digest: DELETED, known: vec![] }.encode().unwrap();
+    let id = u64::from_le_bytes(sha256(&head)[..8].try_into().unwrap());
+    let data = [&head[..], b"x"].concat();
+    c.send(&encode(&Message::Offer { id, total: data.len() as u32 }));
+    c.send(&encode(&Message::Data { id, offset: 0, payload: &data }));
     c.end();
 
     let mut c = Case::new(t, "版の違う相手にも時刻を返す");

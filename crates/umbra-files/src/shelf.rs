@@ -6,7 +6,7 @@ use umbra_ed::{Editor, GapBuffer};
 use umbra_hal::{Stat, Storage};
 
 use crate::lines::read_lines;
-use crate::name::{NameError, is_text, join, normalize, numbered, parent};
+use crate::name::{NameError, is_text, join, normalize, numbered, parent, renamed};
 use crate::picker::{Entry, Picker};
 
 /// 開ける本文の長さ (バイト)。日本語で約 4 万字。
@@ -18,6 +18,8 @@ const UNTITLED: &str = "無題.md";
 /// 最近開いたファイルとカーソルの位置。`.` で始まるので一覧にも Obsidian にも出ない。
 const RECENT_PATH: &str = ".umbra/recent";
 const MAX_RECENT: usize = 20;
+/// 消したファイルを移す場所。Obsidian の「Vault 内のゴミ箱」と同じ。
+const TRASH: &str = ".trash";
 /// 一覧に出す数と、名前の長さの合計 (バイト) の上限。RAM を使いすぎないようにする。
 const MAX_ENTRIES: usize = 1000;
 const MAX_NAME_BYTES: usize = 32 * 1024;
@@ -251,6 +253,62 @@ impl<S: Storage> Shelf<S> {
         }
     }
 
+    /// 同じフォルダの中で名前を変え、新しいパスを返す。開いているファイルなら、以後は新しい名前に保存する。
+    pub fn rename(&mut self, path: &str, name: &str) -> Result<String, CreateError<S::Error>> {
+        if name.trim().is_empty() {
+            return Ok(path.into());
+        }
+        let to = renamed(path, name).map_err(CreateError::Name)?;
+        if to == path {
+            return Ok(to);
+        }
+        // 大文字と小文字だけの違いは、FAT では同じ名前になる
+        if to.to_lowercase() == path.to_lowercase() {
+            return Err(CreateError::Exists);
+        }
+        if !self.relocate(path, &to).map_err(CreateError::Storage)? {
+            return Err(CreateError::Exists);
+        }
+        for recent in self.recent.iter_mut().filter(|r| r.0 == path) {
+            recent.0.clone_from(&to);
+        }
+        self.write_recent();
+        Ok(to)
+    }
+
+    /// `path` をゴミ箱に移す。開いているファイルなら、以後は名前のない文章になる。
+    pub fn trash(&mut self, path: &str) -> Result<(), S::Error> {
+        let place = join(TRASH, path);
+        let mut to = place.clone();
+        let mut number = 1;
+        while !self.relocate(path, &to)? {
+            number += 1;
+            to = numbered(&place, number);
+        }
+        if self.path() == to {
+            self.current = None;
+        }
+        self.recent.retain(|r| r.0 != path);
+        self.write_recent();
+        Ok(())
+    }
+
+    /// 開いているファイルを移しても、ほかで書き換えられたと間違えないようにする。
+    fn relocate(&mut self, from: &str, to: &str) -> Result<bool, S::Error> {
+        let before = self.storage.stat(from)?;
+        if !self.storage.rename(from, to)? {
+            return Ok(false);
+        }
+        let after = self.storage.stat(to).unwrap_or(None);
+        if let Some(current) = self.current.as_mut().filter(|c| c.path == from) {
+            current.path = to.into();
+            if before == current.stat {
+                current.stat = after;
+            }
+        }
+        Ok(true)
+    }
+
     /// 本文を書き込む。
     ///
     /// 名前のない文章には「無題」と付ける。ほかで書き換えられたファイルは上書きせず、別の名前に保存して
@@ -293,6 +351,10 @@ impl<S: Storage> Shelf<S> {
         self.recent.retain(|r| r.0 != current.path);
         self.recent.insert(0, (current.path.clone(), cursor));
         self.recent.truncate(MAX_RECENT);
+        self.write_recent();
+    }
+
+    fn write_recent(&mut self) {
         if self.keep_recent {
             let lines: String =
                 self.recent.iter().map(|(path, cursor)| format!("{cursor}\t{path}\n")).collect();

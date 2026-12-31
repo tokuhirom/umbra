@@ -186,6 +186,13 @@ def main():
     conflict = {"無題.md": "スマホで書いた", "無題 (PicoCalc).md": "私の名前- - - "}
     expect(conflict)
 
+    step("名前を変えると新しい名前で届き、前の名前のものは .trash に移る")
+    sync("<esc>nb<enter><enter>- ")
+    expect(conflict | {"b.md": "- "})
+    sync("<esc>or<bs>c<enter><enter><esc>")
+    conflict |= {"c.md": "- ", ".trash/b.md": "- "}
+    expect(conflict)
+
     step("長い原稿が途中で切れても、続きから届く")
     long = "吾輩は猫である。名前はまだ無い。\n" * 2600
     (CARD / "日記").mkdir()

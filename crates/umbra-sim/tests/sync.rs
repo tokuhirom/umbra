@@ -184,6 +184,23 @@ fn keeps_what_was_written_on_the_phone() {
 }
 
 #[test]
+fn renaming_and_deleting_reach_the_phone() {
+    let (mut d, mut phone) = (desk(MemoryStorage::default()), Phone::new());
+    press(&mut d, "- <esc>nb<enter><enter>- - <esc>y");
+    connect(&mut d, &mut phone);
+    press(&mut d, "<esc>or<bs>c<enter><enter><down>dy");
+    assert_eq!(state(&d), SyncState::Pending);
+    phone.gate.vault().put("無題.md", "スマホで書いた");
+    press(&mut d, "<esc><esc>y");
+    connect(&mut d, &mut phone);
+    assert_eq!(state(&d), SyncState::Done);
+    assert_eq!(dock(&mut d), "スマホで書き換えた原稿は残しました");
+    assert_eq!(phone.text("b.md"), None);
+    assert_eq!(phone.text("c.md"), Some("- - "));
+    assert_eq!(phone.text("無題.md"), Some("スマホで書いた"));
+}
+
+#[test]
 fn the_result_does_not_hide_candidates() {
     let (mut d, mut phone) = (desk(MemoryStorage::default()), Phone::new());
     press(&mut d, "- <esc>yame<space>");

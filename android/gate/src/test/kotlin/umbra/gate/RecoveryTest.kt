@@ -29,6 +29,10 @@ class RecoveryTest {
             files[path] = (files[path] ?: ByteArray(0)) + data
         }
 
+        override fun move(from: String, to: String) {
+            files[to] = files.remove(from) ?: throw IOException(from)
+        }
+
         fun text(path: String) = files[path]?.decodeToString()
     }
 
