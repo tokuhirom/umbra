@@ -113,7 +113,15 @@ async def run(args):
 
 async def talk(args, device, connection):
     lost = asyncio.Event()
-    connection.on("disconnection", lambda _: lost.set())
+    # こちらから切ろうとしているか
+    leaving = False
+
+    def on_lost(reason):
+        if not leaving:
+            log(f"切れました (理由 0x{reason:02x})")
+        lost.set()
+
+    connection.on("disconnection", on_lost)
     await secure(device, connection, args.pair)
     peer = Peer(connection)
     mtu = await peer.request_mtu(MTU)
@@ -122,7 +130,14 @@ async def talk(args, device, connection):
     [upload] = service.get_characteristics_by_uuid(UPLOAD)
     [reply] = service.get_characteristics_by_uuid(REPLY)
     await reply.discover_descriptors()
-    await reply.subscribe(lambda value: emit(bytes(value)))
+    replies = 0
+
+    def answered(value):
+        nonlocal replies
+        replies += 1
+        emit(bytes(value))
+
+    await reply.subscribe(answered)
     log(f"つながりました (MTU {mtu})")
     emit(min(mtu - 3, 512).to_bytes(2, "little"))
 
@@ -132,16 +147,19 @@ async def talk(args, device, connection):
     )
 
     async def forward():
+        nonlocal leaving
         sent = 0
         while True:
             try:
                 frame = await reader.readexactly(int.from_bytes(await reader.readexactly(2), "little"))
             except asyncio.IncompleteReadError:
-                log(f"{sent} バイト送りました")
+                leaving = True
+                log(f"{sent} バイト送りました (返事 {replies} 件)")
                 return
             await upload.write_value(frame, with_response=False)
             sent += len(frame)
             if args.cut_after and sent >= args.cut_after:
+                leaving = True
                 log(f"{sent} バイトで切ります")
                 await connection.disconnect()
                 return

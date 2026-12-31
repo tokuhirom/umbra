@@ -50,6 +50,16 @@ class BleServer(private val context: Context, private val worker: Handler, priva
     /** 送り終えたという知らせを待っている相手。前の通知が終わるまで、次は送れない。 */
     private var sendingTo: BluetoothDevice? = null
 
+    /** 知らせが来ないまま待ち続けると、つなぎ直すまで返事ができなくなる。 */
+    private val giveUp = Runnable {
+        Log.w(TAG, "notification was not confirmed, ${replies.size} waiting")
+        sendingTo = null
+        sendNext()
+    }
+
+    /** 今の接続で受け取った数。途中で止まったときに、どこまで届いていたかを調べる。 */
+    private var writes = 0
+
     private val reply =
         BluetoothGattCharacteristic(REPLY, BluetoothGattCharacteristic.PROPERTY_NOTIFY, 0).apply {
             val permissions = BluetoothGattDescriptor.PERMISSION_READ_ENCRYPTED or BluetoothGattDescriptor.PERMISSION_WRITE_ENCRYPTED
@@ -79,6 +89,7 @@ class BleServer(private val context: Context, private val worker: Handler, priva
         connected.clear()
         replies.clear()
         sendingTo = null
+        worker.removeCallbacks(giveUp)
     }
 
     private fun advertise() {
@@ -98,6 +109,7 @@ class BleServer(private val context: Context, private val worker: Handler, priva
         val result = server?.notifyCharacteristicChanged(device, reply, false, data)
         if (result == BluetoothStatusCodes.SUCCESS) {
             sendingTo = device
+            worker.postDelayed(giveUp, SENT_TIMEOUT)
         } else {
             // 届かなければ、相手が尋ね直す
             Log.w(TAG, "notify failed: $result")
@@ -124,10 +136,12 @@ class BleServer(private val context: Context, private val worker: Handler, priva
             }
 
             override fun onConnectionStateChange(device: BluetoothDevice, status: Int, state: Int) = post {
-                Log.i(TAG, "connection state $state")
+                Log.i(TAG, "connection state $state, status $status, $writes writes, ${replies.size} replies waiting")
+                writes = 0
                 if (state != BluetoothProfile.STATE_CONNECTED) {
                     replies.removeAll { it.first == device }
                     if (sendingTo == device) {
+                        worker.removeCallbacks(giveUp)
                         sendingTo = null
                         sendNext()
                     }
@@ -147,6 +161,7 @@ class BleServer(private val context: Context, private val worker: Handler, priva
                 // 分けて書く方法は使わない決まり
                 val accepted = characteristic.uuid == UPLOAD && !prepared && offset == 0
                 respond(device, request, needsResponse, accepted)
+                writes++
                 if (accepted && connected.add(device)) listener.onConnected(true)
                 val answer = if (accepted) listener.onWrite(value) else null
                 if (answer != null) {
@@ -166,6 +181,7 @@ class BleServer(private val context: Context, private val worker: Handler, priva
             ) = post { respond(device, request, needsResponse, descriptor.uuid == SUBSCRIPTION && !prepared) }
 
             override fun onNotificationSent(device: BluetoothDevice, status: Int) = post {
+                worker.removeCallbacks(giveUp)
                 sendingTo = null
                 sendNext()
             }
@@ -177,6 +193,9 @@ class BleServer(private val context: Context, private val worker: Handler, priva
     }
 
     private companion object {
+        /** 送り終えたという知らせを待つ時間 (ミリ秒)。相手が尋ね直すのをやめるまでより短くする。 */
+        const val SENT_TIMEOUT = 3_000L
+
         val SERVICE: UUID = UUID.fromString("7cca2b3b-1ee9-422f-9571-6ce0895bb3fc")
         val UPLOAD: UUID = UUID.fromString("0a4e4cd0-576c-484d-a2f3-d0ac9ae8748d")
         val REPLY: UUID = UUID.fromString("565037fc-82af-4c60-8561-cd514a5d83d6")

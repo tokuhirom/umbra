@@ -13,6 +13,8 @@ LINK = pathlib.Path(__file__).resolve().parents[2] / "tools/ble-link.py"
 APP = "io.github.tokuhirom.umbra"
 VAULT = "/sdcard/Documents"
 CARD = WORK / "card"
+# run.sh が、エミュレータを作り直してやり直す
+RADIO_STALLED = 75
 
 
 def adb(*args, check=True, data=None):
@@ -43,16 +45,22 @@ def find(pattern, nodes):
     return None
 
 
-def tap(pattern, timeout=30):
-    """文字が `pattern` に合う部品が出るのを待って押す。"""
+def tap(pattern, timeout=30, beside=""):
+    """文字が `pattern` に合う部品が出るのを待って押す。`beside` を含む文も出ているときに限れる。"""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         nodes = screen()
-        if node := find(pattern, nodes):
+        shown = any(beside in n.get("text", "") for n in nodes)
+        if shown and (node := find(pattern, nodes)):
             left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
             print(f"tap {node.get('text')!r}")
             shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
-            return
+            # 画面が出た直後は、押しても届かないことがある
+            for _ in range(5):
+                time.sleep(0.5)
+                if screen() != nodes:
+                    return
+            continue
         time.sleep(0.5)
     raise AssertionError(f"{pattern} is not on the screen: {[n.get('text') for n in nodes if n.get('text')]}")
 
@@ -85,15 +93,37 @@ def sync(keys, link_options="", ok=True):
     output = result.stdout.decode()
     messages = result.stderr.decode()
     print(f"sync {time.monotonic() - started:.1f}s", messages.strip().replace("\n", " / "))
-    if (result.returncode == 0) != ok:
+    # 途中で諦めて次の同期に回したときも、umbra-sim は失敗にしない
+    finished = result.returncode == 0 and "送済" in output
+    if finished != ok:
         print("\n".join(output.splitlines()[-23:]))
+        check_radio()
         raise AssertionError(f"umbra-sim exited with {result.returncode}")
     return output, messages
 
 
+def check_radio():
+    """仮想の BLE が止まっていたら、受信アプリの失敗と区別して終わる。
+
+    エミュレータの Bluetooth に何も届かなくなることがある。そのときは、相手が切った後も Android は切れたことを知らない。
+    """
+    time.sleep(10)
+    states = re.findall(r"connection state (\d)", log())
+    if states and states[-1] == "2":
+        print("仮想の BLE が止まりました: 切断が Android に届いていません")
+        sys.exit(RADIO_STALLED)
+
+
 def vault():
-    names = shell(f"cd {VAULT} && find . -type f").split("\n")
-    return {name[2:]: adb("exec-out", f"cat '{VAULT}/{name[2:]}'").decode() for name in names if name}
+    names = read("find . -type f").split("\n")
+    return {name[2:]: read(f"cat '{name}'") for name in names if name}
+
+
+def read(command):
+    """`adb` は、途中で切れても成功として終わることがあるので、最後まで届いたかを確かめる。"""
+    text = shell(f"cd {VAULT} && {command} && echo -n '<end>'")
+    assert text.endswith("<end>"), f"adb lost the output of {command}: {text[-100:]!r}"
+    return text.removesuffix("<end>")
 
 
 def expect(files):
@@ -114,8 +144,9 @@ def main():
     shell("logcat -c")
     shell(f"am start -W -n {APP}/.MainActivity")
     tap("受け取る")
-    tap("Allow")
-    tap("Allow")  # 通知
+    # 前の確認が消えないうちに、次のつもりで押さないようにする
+    tap("Allow", beside="nearby devices")
+    tap("Allow", beside="notifications")
     tap("Use this folder")
     tap("Allow")
     wait_for("advertising", is_waiting)
@@ -141,7 +172,7 @@ def main():
         accepting.join()
         if failure:
             print("pairing:", failure[0])
-    assert "送済" in output and "--:--" not in output, output
+    assert "--:--" not in output, output
     expect({"無題.md": "私の名前"})
     shell("cmd statusbar collapse")
 
