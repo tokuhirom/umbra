@@ -29,7 +29,8 @@ pub fn report() -> Vec<String> {
     let stats = critical_section::with(|cs| *STATS.borrow_ref(cs));
     let mut lines: Vec<String> = stats.lines().map(|line| line.to_string()).collect();
     let (used, free) = crate::board::heap();
-    lines.push(format!("ヒープ 使用{}KB 空き{}KB", used / 1024, free / 1024));
+    let peak = crate::board::peak_heap();
+    lines.push(format!("ヒープ 使用{}KB 最大{}KB 空き{}KB", used / 1024, peak / 1024, free / 1024));
     lines.push(format!("スタック 最大{}KB", crate::board::deepest_stack() / 1024));
     lines
 }

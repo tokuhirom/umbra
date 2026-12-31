@@ -1,5 +1,4 @@
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
@@ -12,6 +11,10 @@ const PATH: &str = ".umbra/unsent";
 const DELETED_MARK: &str = ",deleted";
 /// 届いたか分からない内容を覚える数。
 const MAX_UNSURE: usize = 7;
+/// 一覧を読むときに 1 回で読む長さ。
+const CHUNK: usize = 512;
+/// 一覧を書くときに、1 つにまとめる長さ。長い文字列 1 つにすると、伸ばすたびに倍の場所が要る。
+const PIECE: usize = 4 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Entry {
@@ -61,31 +64,43 @@ impl Unsent {
     pub fn load<S: Storage>(storage: &mut S) -> Result<Self, S::Error> {
         let mut unsent = Self::default();
         let Some(stat) = storage.stat(PATH)? else { return Ok(unsent) };
-        let mut bytes = vec![0; stat.len as usize];
-        let mut filled = 0;
-        while filled < bytes.len() {
-            match storage.read(PATH, filled as u64, &mut bytes[filled..])? {
-                0 => break,
-                n => filled += n,
+        let mut line = Vec::new();
+        let mut chunk = [0; CHUNK];
+        let mut offset = 0;
+        // 件数が多いと長いので、1 行ずつ読む
+        while offset < stat.len {
+            let n = storage.read(PATH, offset, &mut chunk)?;
+            if n == 0 {
+                break;
+            }
+            offset += n as u64;
+            for part in chunk[..n].split_inclusive(|&b| b == b'\n') {
+                line.extend_from_slice(part);
+                if line.pop_if(|b| *b == b'\n').is_some() {
+                    unsent.read_line(&line);
+                    line.clear();
+                }
             }
         }
-        for line in bytes[..filled].split(|&b| b == b'\n') {
-            let Ok(line) = core::str::from_utf8(line) else { continue };
-            let Some((known, path)) = line.split_once('\t') else { continue };
-            if is_safe_path(path) {
-                // 読めない値は捨てる。相手側で別の名前になるだけで、失うものはない
-                let mut digests = known.split(',').map(parse_digest);
-                unsent.revision += 1;
-                unsent.entries.push(Entry {
-                    path: path.into(),
-                    base: digests.next().flatten(),
-                    unsure: digests.flatten().collect(),
-                    deleted: known.ends_with(DELETED_MARK),
-                    revision: unsent.revision,
-                });
-            }
-        }
+        unsent.read_line(&line);
         Ok(unsent)
+    }
+
+    fn read_line(&mut self, line: &[u8]) {
+        let Ok(line) = core::str::from_utf8(line) else { return };
+        let Some((known, path)) = line.split_once('\t') else { return };
+        if is_safe_path(path) {
+            // 読めない値は捨てる。相手側で別の名前になるだけで、失うものはない
+            let mut digests = known.split(',').map(parse_digest);
+            self.revision += 1;
+            self.entries.push(Entry {
+                path: path.into(),
+                base: digests.next().flatten(),
+                unsure: digests.flatten().collect(),
+                deleted: known.ends_with(DELETED_MARK),
+                revision: self.revision,
+            });
+        }
     }
 
     /// 全部届いたと確かめられたか。
@@ -228,15 +243,21 @@ impl Unsent {
     }
 
     fn write<S: Storage>(&mut self, storage: &mut S) -> Result<(), S::Error> {
-        let mut text = String::new();
+        let mut pieces: Vec<String> = Vec::new();
         for entry in &self.entries {
+            // SHA-256 1 つで 65 バイト、印とタブと改行で 10 バイトまで
+            let len = 65 * (1 + entry.unsure.len()) + 10 + entry.path.len();
+            if pieces.last().is_none_or(|p| p.len() + len > p.capacity()) {
+                pieces.push(String::with_capacity(PIECE.max(len)));
+            }
+            let Some(text) = pieces.last_mut() else { continue };
             match &entry.base {
-                Some(digest) => push_hex(&mut text, digest),
+                Some(digest) => push_hex(text, digest),
                 None => text.push('-'),
             }
             for digest in &entry.unsure {
                 text.push(',');
-                push_hex(&mut text, digest);
+                push_hex(text, digest);
             }
             if entry.deleted {
                 text.push_str(DELETED_MARK);
@@ -245,8 +266,9 @@ impl Unsent {
             text.push_str(&entry.path);
             text.push('\n');
         }
+        let pieces: Vec<&[u8]> = pieces.iter().map(String::as_bytes).collect();
         self.stale = true;
-        storage.replace(PATH, &[text.as_bytes()])?;
+        storage.replace(PATH, &pieces)?;
         self.stale = false;
         Ok(())
     }

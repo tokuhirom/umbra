@@ -213,6 +213,11 @@ impl<C: Converter> App<C> {
         self.find_from(query.into(), 0);
     }
 
+    /// 新しい一覧を読む前に、前の一覧の分のメモリを空ける。
+    pub(crate) fn drop_files(&mut self) {
+        self.picker = None;
+    }
+
     pub fn show_files(&mut self, picker: Picker) {
         self.prompt = None;
         self.picker = Some(picker);
