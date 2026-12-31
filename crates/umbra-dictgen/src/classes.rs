@@ -12,7 +12,8 @@ pub struct Classes {
 }
 
 /// 組の番号 0 は常に文頭・文末 (文脈 ID 0) だけの組になる。`unknown_id` の組は左右とも同じ番号になる。
-pub fn cluster(matrix: &Matrix, count: usize, unknown_id: u16) -> Classes {
+/// `apart` の ID はほかとまとめず、`count` とは別に 1 つずつ組を作る。
+pub fn cluster(matrix: &Matrix, count: usize, unknown_id: u16, apart: &[u16]) -> Classes {
     let (rows, columns) = (matrix.rights(), matrix.lefts);
     if count >= rows.max(columns) {
         return Classes {
@@ -45,6 +46,10 @@ pub fn cluster(matrix: &Matrix, count: usize, unknown_id: u16) -> Classes {
                 *k
             };
         }
+        let next = *class.iter().max().unwrap() + 1;
+        for (&id, k) in apart.iter().zip(next..) {
+            class[usize::from(id)] = k;
+        }
     }
 
     let lefts = usize::from(*left.iter().max().unwrap()) + 1;
@@ -58,7 +63,7 @@ pub fn cluster(matrix: &Matrix, count: usize, unknown_id: u16) -> Classes {
             cell.1 += weight;
         }
     }
-    let costs = sum.iter().map(|&(s, w)| (s / w).round() as i16).collect();
+    let costs = sum.iter().map(|&(s, w)| (s / w.max(f64::MIN_POSITIVE)).round() as i16).collect();
     Classes { left, right, matrix: Matrix { lefts, costs } }
 }
 

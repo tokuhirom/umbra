@@ -27,9 +27,10 @@ pub fn rank(source: &Source, composable: &[bool]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..source.entries.len()).collect();
     order.sort_by_key(|&i| {
         let e = &source.entries[i];
-        i32::from(e.cost)
+        let cost = i32::from(e.cost)
             + rarity[usize::from(e.left)]
-            + if composable[i] { COMPOSABLE_PENALTY } else { 0 }
+            + if composable[i] { COMPOSABLE_PENALTY } else { 0 };
+        (!e.keep, cost)
     });
     order
 }

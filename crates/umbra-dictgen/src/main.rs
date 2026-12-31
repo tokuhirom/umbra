@@ -100,7 +100,7 @@ fn build_files(dir: &Path, out: &Path, plan: &[(usize, usize)]) -> io::Result<()
     let source = Source::load(dir)?;
     let order = rank(&source, &composable(&source));
     let images = parallel(plan, |&(budget, classes)| {
-        let classes = cluster(&source.matrix, classes, source.unknown_id);
+        let classes = cluster(&source.matrix, classes, source.unknown_id, &source.apart);
         fit(&source, &classes, &order, budget)
     });
     println!("辞書\t語数\t合計\t語の並び\t残り (Flash に置く)\tうち連接");
