@@ -52,10 +52,31 @@ pub extern "C" fn umbra_add_dictionary() -> i32 {
     with(|web| web.add_dictionary(bytes)).map_or(-1, |i| i as i32)
 }
 
-/// 辞書の番号と、入力の方式名 (`open300` など) を選ぶ。
+/// 辞書の番号とその置き場所、入力の方式名 (`open300` など) を選ぶ。
 #[unsafe(no_mangle)]
-pub extern "C" fn umbra_choose(dict: usize) -> bool {
-    with_input(|web, method| web.choose(dict, method))
+pub extern "C" fn umbra_choose(dict: usize, on_card: bool) -> bool {
+    with_input(|web, method| web.choose(dict, on_card, method))
+}
+
+/// 入力の名前 (`typical` か `slow`) の速さで、実機での時間を見積もる。`off` なら見積もらない。
+#[unsafe(no_mangle)]
+pub extern "C" fn umbra_pace() {
+    with_input(|web, name| web.set_pace(name));
+}
+
+/// 前回からの変化を [`umbra_pixels`] に描き、実機でかかる時間 (ミリ秒) を返す。見積もらないなら 0。
+#[unsafe(no_mangle)]
+pub extern "C" fn umbra_refresh() -> f64 {
+    with(|web| {
+        web.refresh();
+        web.time().map_or(0.0, |time| time.total().as_secs_f64() * 1000.0)
+    })
+}
+
+/// 実機でかかる時間の内訳を用意し、長さを返す。見積もらないなら 0。場所は [`umbra_output`]。
+#[unsafe(no_mangle)]
+pub extern "C" fn umbra_time() -> usize {
+    output(with(|web| web.time().map_or(String::new(), |time| time.to_string())))
 }
 
 /// 入力の `KeyboardEvent.key` を渡す。
@@ -64,9 +85,9 @@ pub extern "C" fn umbra_key(shift: bool) {
     with_input(|web, name| web.key(name, shift));
 }
 
-/// 今の UNIX 時刻 (秒) と、UTC より進んでいる分数を渡す。画面が変わったら真を返す。
+/// 今の UNIX 時刻 (秒) と、UTC より進んでいる分数を渡す。表示が変わるなら真を返す。
 #[unsafe(no_mangle)]
-pub extern "C" fn umbra_time(unix: f64, utc_offset_minutes: i32) -> bool {
+pub extern "C" fn umbra_clock(unix: f64, utc_offset_minutes: i32) -> bool {
     let utc_offset_minutes = i16::try_from(utc_offset_minutes).unwrap_or(0);
     with(|web| web.set_time(Time { unix: unix as u64, utc_offset_minutes }))
 }

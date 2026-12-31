@@ -7,7 +7,7 @@ use umbra_hal::Display;
 const WIDTH: usize = SCREEN_WIDTH as usize;
 const HEIGHT: usize = SCREEN_HEIGHT as usize;
 /// 一度に送る画素数。文字 1 行ぶん。
-const STRIP: usize = WIDTH * 22;
+pub(crate) const STRIP: usize = WIDTH * 22;
 
 /// 実機の画面の代わりに画素を受け取る。
 pub struct Frame {

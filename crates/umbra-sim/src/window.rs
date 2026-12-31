@@ -25,25 +25,27 @@ pub fn run(mut session: Session, scale: Scale) -> Result<(), String> {
     window.set_input_callback(Box::new(keys.clone()));
 
     session.tick();
-    session.app().refresh();
+    let update = session.refresh();
     let mut frame = Frame::new(session.app().screen());
-    window.set_title(&format!("{TITLE} - {}", session.describe(&[])));
+    window.set_title(&format!("{TITLE} - {}", session.describe(&update)));
 
     while window.is_open() {
+        let start = Instant::now();
+        let mut pressed = false;
+        // 実機と同じく、溜まったキーをすべて処理してから 1 回だけ描く。
         // 借用したまま処理すると、次の入力を受け取れない
         while let Some(event) = keys.next() {
-            let start = Instant::now();
             if session.handle(event) {
                 return session.close();
             }
-            let dirty = session.app().refresh();
-            frame.paint(session.app().screen(), &dirty);
-            let ms = start.elapsed().as_secs_f64() * 1000.0;
-            window.set_title(&format!("{TITLE} - {}、{ms:.1} ms", session.describe(&dirty)));
+            pressed = true;
         }
-        if session.tick() {
-            let dirty = session.app().refresh();
-            frame.paint(session.app().screen(), &dirty);
+        if session.tick() || pressed {
+            let update = session.refresh();
+            frame.paint(session.app().screen(), &update.dirty);
+            let ms = start.elapsed().as_secs_f64() * 1000.0;
+            window.set_title(&format!("{TITLE} - {}、PC {ms:.1} ms", session.describe(&update)));
+            update.wait(start);
         }
         window.update_with_buffer(frame.pixels(), WIDTH, HEIGHT).map_err(|e| e.to_string())?;
     }

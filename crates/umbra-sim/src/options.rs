@@ -1,22 +1,13 @@
 //! 変換方式と辞書の選択。実機で試し比べる組み合わせを PC でも動かす。
 
-use std::cell::Cell;
 use std::fmt;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
-use std::thread;
-use std::time::Duration;
+use std::path::PathBuf;
 
-use umbra_ime::image::{
-    BLOCK_LEN, BlockCache, BlockReader, HEADER_LEN, ImageDictionary, index_len,
-};
+use umbra_ime::image::{BLOCK_LEN, BlockCache, BlockReader, ImageDictionary, index_len};
 use umbra_ime::mock::MockDictionary;
 use umbra_ime::{Converter, Dictionary, LatticeConverter, LongestMatchConverter};
 
-/// SD を読んだ回数。
-type Reads = Rc<Cell<usize>>;
+use crate::work::{Meter, MeteredDictionary, MeteredWords};
 
 /// SD から読んだブロックを RAM に残す数 (16KB)。
 const CACHED_BLOCKS: usize = 32;
@@ -72,20 +63,23 @@ pub struct Options {
     pub methods: Vec<Method>,
     /// 切り替えて使う辞書。空ならモック。
     pub dicts: Vec<PathBuf>,
-    /// 語の並びを SD から読むなら、1 ブロックにかかる時間。
-    pub sd_delay: Option<Duration>,
+    /// 語の並びを SD から読むものとする。
+    pub on_card: bool,
 }
 
 impl Options {
     /// 辞書を読み込む。最初の辞書と方式が選ばれた状態になる。
     pub fn load(&self) -> Result<Converters, String> {
-        if self.dicts.is_empty() && self.sd_delay.is_some() {
+        if self.dicts.is_empty() && self.on_card {
             return Err("--sd には --dict が必要です".into());
         }
         let mut dicts = Vec::new();
         for path in &self.dicts {
             let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            dicts.push((name, Source::load(path, self.sd_delay)?));
+            let fail = |e: &str| format!("{}: {e}", path.display());
+            let bytes = std::fs::read(path).map_err(|e| fail(&e.to_string()))?;
+            let source = Source::image(bytes, self.on_card);
+            dicts.push((name, source.ok_or_else(|| fail("辞書の形式が違います"))?));
         }
         if dicts.is_empty() {
             dicts.push(("モック".into(), Source::Mock));
@@ -94,7 +88,7 @@ impl Options {
         if methods.is_empty() {
             methods.push(Method::default());
         }
-        Ok(Converters { dicts, methods, dict: 0, method: 0, reads: Reads::default() })
+        Ok(Converters { dicts, methods, dict: 0, method: 0, meter: Meter::default() })
     }
 }
 
@@ -104,7 +98,7 @@ pub struct Converters {
     methods: Vec<Method>,
     dict: usize,
     method: usize,
-    reads: Reads,
+    meter: Meter,
 }
 
 impl Converters {
@@ -121,99 +115,70 @@ impl Converters {
         format!("{} / {}", self.methods[self.method], self.dicts[self.dict].0)
     }
 
-    /// 前回呼んでから SD を読んだ回数。
-    pub fn take_reads(&self) -> usize {
-        self.reads.take()
+    pub fn meter(&self) -> &Meter {
+        &self.meter
     }
 
-    /// いま選ばれている変換器を作る。SD のキャッシュは空から始まる。
+    /// いま選ばれている変換器を作る。
     pub fn build(&self) -> Box<dyn Converter> {
-        let method = self.methods[self.method];
-        match &self.dicts[self.dict].1 {
-            Source::Mock => method.with(MockDictionary),
-            Source::Flash(bytes) => {
-                method.with(ImageDictionary::from_bytes(bytes).expect("読み込むときに確かめた"))
-            }
-            Source::Card { index, file, delay } => {
-                let (file, reads) = (file.clone(), self.reads.clone());
-                let card = Card { file, start: index.len() as u64, delay: *delay, reads };
-                let words = BlockCache::<_, CACHED_BLOCKS>::new(card);
-                method.with(ImageDictionary::new(index, words).expect("読み込むときに確かめた"))
-            }
-        }
+        self.dicts[self.dict].1.converter(self.methods[self.method], &self.meter)
     }
 }
 
-/// 辞書の置き場所。実機の Flash と同じく、読み込んだものは終了まで置いたままにする。
-enum Source {
+/// 辞書とその置き場所。
+#[derive(Debug, Clone, Copy)]
+pub enum Source {
     Mock,
-    Flash(&'static [u8]),
-    /// 索引は Flash、語の並びは SD。
-    Card {
-        index: &'static [u8],
-        file: Rc<File>,
-        delay: Duration,
+    Image {
+        /// 実機の Flash と同じく、終了まで置いたままにする。
+        bytes: &'static [u8],
+        /// 語の並びを SD カードから読むものとして数えるか。索引は Flash に置く。
+        on_card: bool,
     },
 }
 
 impl Source {
-    fn load(path: &Path, sd_delay: Option<Duration>) -> Result<Self, String> {
-        let fail = |e: std::io::Error| format!("{}: {e}", path.display());
-        let format = || format!("{}: 辞書の形式が違います", path.display());
+    /// 辞書の形式でなければ `None`。
+    pub fn image(bytes: Vec<u8>, on_card: bool) -> Option<Self> {
+        ImageDictionary::from_bytes(&bytes)?;
+        Some(Self::Image { bytes: bytes.leak(), on_card })
+    }
 
-        let mut file = File::open(path).map_err(fail)?;
-        let Some(delay) = sd_delay else {
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes).map_err(fail)?;
-            let bytes = bytes.leak();
-            ImageDictionary::from_bytes(bytes).ok_or_else(format)?;
-            return Ok(Self::Flash(bytes));
+    /// 変換器を作る。引いた量は `meter` に残る。SD のキャッシュは空から始まる。
+    pub fn converter(self, method: Method, meter: &Meter) -> Box<dyn Converter> {
+        const CHECKED: &str = "読み込むときに確かめた";
+        let Self::Image { bytes, on_card } = self else {
+            return method.with(MeteredDictionary { dict: MockDictionary, meter: meter.clone() });
         };
-        let mut index = vec![0; HEADER_LEN];
-        file.read_exact(&mut index).map_err(|_| format())?;
-        let len = index_len(&index).ok_or_else(format)?;
-        let size = file.metadata().map_err(fail)?.len();
-        if len < HEADER_LEN || len as u64 > size {
-            return Err(format());
+        let (index, words) = bytes.split_at(index_len(bytes).expect(CHECKED));
+        let meter = meter.clone();
+        if on_card {
+            let card = Card { words, meter: meter.clone() };
+            let words = BlockCache::<_, CACHED_BLOCKS>::new(card);
+            let words = MeteredWords::card(words, meter.clone());
+            let dict = ImageDictionary::new(index, words).expect(CHECKED);
+            method.with(MeteredDictionary { dict, meter })
+        } else {
+            let words = MeteredWords::flash(words, meter.clone());
+            let dict = ImageDictionary::new(index, words).expect(CHECKED);
+            method.with(MeteredDictionary { dict, meter })
         }
-        index.resize(len, 0);
-        file.read_exact(&mut index[HEADER_LEN..]).map_err(fail)?;
-        let index = index.leak();
-        let file = Rc::new(file);
-        // 語の並びの先頭を読んで、索引と組になっていることを確かめる
-        let reads = Reads::default();
-        let card = Card { file: file.clone(), start: len as u64, delay: Duration::ZERO, reads };
-        ImageDictionary::new(index, BlockCache::<_, 1>::new(card)).ok_or_else(format)?;
-        Ok(Self::Card { index, file, delay })
     }
 }
 
-/// SD カードの代わりに、待ち時間を入れてファイルを読む。
+/// SD カードの代わり。読んだ回数を数える。
 struct Card {
-    file: Rc<File>,
-    /// 語の並びの開始位置。
-    start: u64,
-    delay: Duration,
-    reads: Reads,
+    words: &'static [u8],
+    meter: Meter,
 }
 
 impl BlockReader for Card {
     fn read(&mut self, block: u32, buf: &mut [u8; BLOCK_LEN]) -> bool {
-        thread::sleep(self.delay);
-        self.reads.set(self.reads.get() + 1);
-        let at = self.start + u64::from(block) * BLOCK_LEN as u64;
-        if (&*self.file).seek(SeekFrom::Start(at)).is_err() {
-            return false;
-        }
-        let mut filled = 0;
-        while filled < BLOCK_LEN {
-            match (&*self.file).read(&mut buf[filled..]) {
-                // 最後のブロックは途中で終わる
-                Ok(0) => break,
-                Ok(n) => filled += n,
-                Err(_) => return false,
-            }
-        }
-        filled > 0
+        self.meter.sd(1, 0);
+        let rest = self.words.get(block as usize * BLOCK_LEN..).unwrap_or_default();
+        // 最後のブロックは途中で終わる
+        let len = rest.len().min(BLOCK_LEN);
+        buf[..len].copy_from_slice(&rest[..len]);
+        len > 0
     }
 }

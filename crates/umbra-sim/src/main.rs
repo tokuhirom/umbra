@@ -4,7 +4,7 @@ use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use minifb::Scale;
-use umbra_sim::{FakeBattery, Method, Options, parse_script, parse_sync};
+use umbra_sim::{FakeBattery, Method, Options, Pace, parse_script, parse_sync};
 use umbra_sync::SyncState;
 
 use crate::session::Session;
@@ -28,7 +28,9 @@ const USAGE: &str = "\
   --dict <辞書>      umbra-dictgen で作った辞書を使う (なければ 40 語のモック)
   --method <方式>    lattice (最小コスト法、既定)、open<差> (自信のない語をひらがなに開く)、
                      longest<N> (N 文節最長一致法)
-  --sd <ミリ秒>      語の並びを SD カードから読むものとし、512 バイトごとに待たせる
+  --sd               語の並びを SD カードから読むものとする
+  --pace <速さ>      実機での時間を見積もり、そのぶん待たせる。typical (ふつう)、slow (遅め)。
+                     slow,sd=5 のように書くと、SD の 512 バイトの読み出しを 5 ミリ秒にする
   --battery <残量>   最上部に出す仮の電池残量。85 (既定)、85+ (充電中)、none
   --sync <状態>      最上部に出す仮の同期状態。none、pending (既定)、sending、done、failed
   --link <コマンド>  同期の相手とつなぐプログラム。Esc y で動かす (tools/ble-link を参照)。
@@ -63,6 +65,7 @@ fn run() -> Result<(), String> {
     let mut battery = FakeBattery::default();
     let mut sync = SyncState::Pending;
     let mut link = None;
+    let mut pace = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -81,10 +84,9 @@ fn run() -> Result<(), String> {
                 let method = args.next().as_deref().and_then(Method::parse).ok_or(USAGE)?;
                 options.methods.push(method);
             }
-            "--sd" => {
-                let delay = args.next().and_then(|ms| ms.parse::<f64>().ok()).ok_or(USAGE)?;
-                options.sd_delay =
-                    Some(Duration::try_from_secs_f64(delay / 1000.0).map_err(|_| USAGE)?);
+            "--sd" => options.on_card = true,
+            "--pace" => {
+                pace = Some(args.next().as_deref().and_then(Pace::parse).ok_or(USAGE)?);
             }
             "--battery" => {
                 battery = args.next().as_deref().and_then(FakeBattery::parse).ok_or(USAGE)?;
@@ -106,7 +108,7 @@ fn run() -> Result<(), String> {
     let path = path.unwrap_or_else(|| PathBuf::from("."));
     // キー列を流すだけなら、結果が前回に左右されないようにする。同期には保管フォルダ全体が要る
     let resume = !matches!(mode, Mode::Script(_)) || link.is_some();
-    let mut session = Session::new(&path, resume, options.load()?)?;
+    let mut session = Session::new(&path, resume, options.load()?, pace)?;
     session.fake(battery, sync);
     if let Some(command) = link {
         session.enable_sync(command);
@@ -131,14 +133,14 @@ fn bypass_host_ime() -> Result<(), String> {
 }
 
 fn run_script(mut session: Session, script: &str) -> Result<(), String> {
-    session.app().refresh();
+    session.refresh();
     for event in parse_script(script)? {
         let quit = session.handle(event);
-        let dirty = session.app().refresh();
+        let update = session.refresh();
         let shift = if event.shift { "Shift+" } else { "" };
         let state = session.app().ime().state();
-        println!("{shift}{:?}: {state:?}, {}", event.key, session.describe(&dirty));
-        for r in dirty {
+        println!("{shift}{:?}: {state:?}, {}", event.key, session.describe(&update));
+        for r in update.dirty {
             println!("    x={} y={} {}x{}", r.x, r.y, r.width, r.height);
         }
         if quit {
