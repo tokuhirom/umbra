@@ -45,20 +45,29 @@ def find(pattern, nodes):
     return None
 
 
-def tap(pattern, timeout=30, beside=""):
-    """文字が `pattern` に合う部品が出るのを待って押す。`beside` を含む文も出ているときに限れる。"""
+def has(text, nodes):
+    return any(text in node.get("text", "") for node in nodes)
+
+
+def tap(pattern, timeout=30, beside="", then=""):
+    """文字が `pattern` に合う部品が出るのを待って押す。`beside` を含む文も出ているときに限れる。
+
+    `then` があれば、それを含む文が出るまで押し直す。起動した直後は、画面だけが変わって、押したことが届かないことがある。
+    """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         nodes = screen()
-        shown = any(beside in n.get("text", "") for n in nodes)
-        if shown and (node := find(pattern, nodes)):
+        if then and has(then, nodes):
+            return
+        if has(beside, nodes) and (node := find(pattern, nodes)):
             left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
             print(f"tap {node.get('text')!r}")
             shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
             # 画面が出た直後は、押しても届かないことがある
             for _ in range(5):
                 time.sleep(0.5)
-                if screen() != nodes:
+                after = screen()
+                if has(then, after) if then else after != nodes:
                     return
             continue
         time.sleep(0.5)
@@ -143,8 +152,8 @@ def main():
     step("画面から設定する")
     shell("logcat -c")
     shell(f"am start -W -n {APP}/.MainActivity")
-    tap("受け取る")
     # 前の確認が消えないうちに、次のつもりで押さないようにする
+    tap("受け取る", then="nearby devices")
     tap("Allow", beside="nearby devices")
     tap("Allow", beside="notifications")
     tap("Use this folder")
