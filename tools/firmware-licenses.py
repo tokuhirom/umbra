@@ -83,7 +83,14 @@ def main():
         ours = package["source"] is None
         if (package["name"], f"v{package['version']}") in wanted and not ours:
             name = f"{package['name']} {package['version']}"
-            texts.setdefault(notice(package), []).append(name)
+            if package["name"] == "cyw43-firmware":
+                # クレートの作者ではなく、中身の権利者のライセンスが付いている
+                folder = pathlib.Path(package["manifest_path"]).parent
+                radio = next(folder.rglob("LICENSE-permissive-binary-license-1.0.txt")).read_text()
+                # 配布元で文字化けした引用符
+                radio = re.sub("\N{REPLACEMENT CHARACTER}", '"', radio)
+            else:
+                texts.setdefault(notice(package), []).append(name)
 
     dictionary = (MOZC / "src/data/dictionary_oss/README.txt").read_text()
     sections = [
@@ -92,6 +99,7 @@ def main():
         ("変換辞書 (Mozc)", (MOZC / "LICENSE").read_text()),
         ("変換辞書 (IPAdic、沖縄辞書)", dictionary),
         ("画面の初期化の値 (KotoOS)", f"MIT License\n\nCopyright (c) 2026 Siska-Tech Lab.\n\n{MIT}"),
+        ("無線チップ用のファームウェアと設定値 (Infineon)", radio),
         ("Rust の標準ライブラリ", f"MIT License\n\nCopyright (c) The Rust Project Contributors\n\n{MIT}"),
     ]
     sections += [(", ".join(sorted(names)), text) for text, names in sorted(texts.items(), key=lambda t: t[1])]

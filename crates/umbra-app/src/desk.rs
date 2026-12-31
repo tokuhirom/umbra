@@ -32,6 +32,7 @@ pub struct Desk<C, S> {
     outgoing: Outgoing,
     /// 相手とつなぐ手段があるか。
     can_link: bool,
+    pairing_answer: Option<bool>,
 }
 
 impl<C: Converter, S: Storage> Desk<C, S> {
@@ -70,6 +71,7 @@ impl<C: Converter, S: Storage> Desk<C, S> {
             keep_learned: whole,
             outgoing: Outgoing::default(),
             can_link: false,
+            pairing_answer: None,
         };
         desk.load_learned();
         desk.load_words();
@@ -181,6 +183,29 @@ impl<C: Converter, S: Storage> Desk<C, S> {
         self.show_sync();
     }
 
+    /// つながらなかったか、途中で切れた。その理由を画面に出す。
+    pub fn link_failed(&mut self, reason: &'static str) {
+        if self.wants_link() {
+            self.outgoing.fail(reason);
+            self.show_sync();
+        }
+    }
+
+    /// 相手の画面と同じ数字 (6 桁) かを、使う人に尋ねる。`None` なら、尋ねるのをやめる。
+    pub fn ask_pairing(&mut self, number: Option<u32>) {
+        self.pairing_answer = None;
+        self.app.ask_pairing(number);
+    }
+
+    pub fn is_asking_pairing(&self) -> bool {
+        self.app.is_asking_pairing()
+    }
+
+    /// [`Desk::ask_pairing`] への答え。1 回だけ返す。
+    pub fn take_pairing_answer(&mut self) -> Option<bool> {
+        self.pairing_answer.take()
+    }
+
     /// 最後の同期が失敗したか。送るものがなければ、失敗しても最上部は「送済」のまま。
     pub fn sync_failed(&self) -> bool {
         self.outgoing.failed
@@ -262,6 +287,7 @@ impl<C: Converter, S: Storage> Desk<C, S> {
             }
             Some(Effect::Rename { path, name }) => self.rename(&path, &name),
             Some(Effect::Trash(path)) => self.trash(&path),
+            Some(Effect::Paired(same)) => self.pairing_answer = Some(same),
             Some(Effect::AddWord { reading, surface }) => self.add_word(&reading, &surface),
             Some(Effect::OpenWords) => self.open_words(),
         }

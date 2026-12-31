@@ -190,7 +190,7 @@ impl Check {
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    let Board { lcd, keyboard, mut battery, mut card, watchdog, crash } =
+    let Board { lcd, keyboard, mut battery, mut card, watchdog, crash, .. } =
         Board::start(spawner).await;
     let painter = Painter::new(lcd);
     let mut check = Check { painter, keyboard, alive: watchdog, result: String::new() };

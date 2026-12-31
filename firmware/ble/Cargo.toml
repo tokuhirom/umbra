@@ -1,0 +1,56 @@
+# 本物の BLE スタック (TrouBLE) で Android につなぎ、原稿を送る (ADR 0032)。
+# ファームウェアと、PC で同じコードを試す umbra-ble-link が使う。
+# 外部クレートを本体の Cargo.lock に混ぜないよう、独立したワークスペースにしている。
+[workspace]
+
+[package]
+name = "umbra-ble"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+# PC で動かす umbra-ble-link
+host = ["critical-section/std", "embassy-time/std", "embassy-time/generic-queue-8"]
+
+[[bin]]
+name = "umbra-ble-link"
+required-features = ["host"]
+
+[dependencies]
+umbra-app = { path = "../../crates/umbra-app" }
+umbra-hal = { path = "../../crates/umbra-hal" }
+umbra-ime = { path = "../../crates/umbra-ime" }
+umbra-sync = { path = "../../crates/umbra-sync" }
+
+bt-hci = "0.10"
+bt-hci-transport = "0.1"
+critical-section = "1"
+embassy-futures = "0.1"
+embassy-sync = "0.8"
+embassy-time = "0.5"
+embedded-io = "0.7"
+heapless = "0.9"
+
+[dependencies.trouble-host]
+version = "0.8"
+default-features = false
+features = [
+    "central",
+    "scan",
+    "gatt",
+    "security",
+    "default-packet-pool",
+    # 既定の 1 では、続けて届いた返事の前のほうが捨てられる
+    "gatt-client-notification-queue-size-4",
+    "connection-event-queue-size-8",
+]
+
+[dev-dependencies]
+umbra-files = { path = "../../crates/umbra-files" }
+critical-section = { version = "1", features = ["std"] }
+embassy-time = { version = "0.5", features = ["std", "generic-queue-8"] }
+
+[profile.release]
+lto = "thin"

@@ -137,7 +137,7 @@ impl Outgoing {
         }
     }
 
-    fn fail(&mut self, report: &'static str) {
+    pub fn fail(&mut self, report: &'static str) {
         self.session = None;
         self.failed = true;
         self.report = Some(report);

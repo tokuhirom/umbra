@@ -1,6 +1,6 @@
 /target
+/firmware/ble/target
 /firmware/pico/target
-/firmware/size-probe/target
 __pycache__/
 /android/.gradle/
 /android/.kotlin/

@@ -20,7 +20,7 @@
 | 部分 | 状態 |
 | --- | --- |
 | 日本語入力、エディタ、ファイルの管理 | シミュレータで動く。実機では動作未検証 |
-| PicoCalc 用のファームウェア | [書き込み方](docs/firmware.md)と UF2 はある。Raspberry Pi Pico 2 W (Flash 4MB) 用で、実機では動作未検証。Android への同期はまだ入っていない |
+| PicoCalc 用のファームウェア | [書き込み方](docs/firmware.md)と UF2 はある。Raspberry Pi Pico 2 W (Flash 4MB) 用で、Android への同期も入っている。どちらも実機では動作未検証 |
 | Android の受信アプリ | エミュレータと仮想の BLE で、CI で確かめている。本物のスマホと Bluetooth では動作未検証 |
 | 実機での速さと電池の持ち | 速さは[推定値](docs/adr/0024-device-pace.md)だけ。電池は未測定 |
 
@@ -116,8 +116,8 @@ $ cargo run --release -p umbra-sim -- --dict target/dict/2000000-512.umd ~/notes
 ## Android の Obsidian に送る
 
 PicoCalc で書いた原稿を、Android 13 以降で動く[受信アプリ](android/app)が Obsidian の保管庫 (Vault) に保存します。
-PicoCalc 用のファームウェアには同期がまだ入っていないので、いまは Bluetooth のある Linux の PC で、シミュレータから送ります。
-**この手順は、本物のスマホと PC の Bluetooth では動作未検証です。**
+PicoCalc からの送り方は[ファームウェアの手引き](docs/firmware.md#スマホと同期する)にあります。Bluetooth のある Linux の PC でも、
+次の手順でシミュレータから送れます。**どちらも、本物の機器では動作未検証です。**
 
 1. アプリを入れる。[Android の CI](https://github.com/tokuhirom/umbra/actions/workflows/android.yml) の実行結果にある
    `umbra-receiver` を展開した APK か、Android SDK のある PC で `cd android && ./gradlew :app:installDebug` を使う。

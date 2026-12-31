@@ -18,7 +18,7 @@ use umbra_hal::{Battery, Charge, KeyEvent, Keyboard};
 use umbra_picocalc::keyboard::{ADDRESS, BATTERY, FIFO, Keys, Read, VERSION, charge, version};
 use umbra_picocalc::stats::Kind;
 
-use crate::{card, kept, lcd, log, stats, usb};
+use crate::{card, kept, lcd, log, radio, stats, usb};
 
 #[global_allocator]
 static HEAP: LlffHeap = LlffHeap::empty();
@@ -84,6 +84,7 @@ pub struct Board {
     pub battery: PicoBattery,
     pub card: card::Card,
     pub watchdog: Alive,
+    pub radio: radio::Radio,
     /// 前回止まった理由と、その前のログ。
     pub crash: Option<(alloc::string::String, alloc::string::String)>,
 }
@@ -132,6 +133,14 @@ impl Board {
             battery: PicoBattery(bus),
             card,
             watchdog: Alive { watchdog, marked: false },
+            radio: radio::Radio::new(radio::Pins {
+                pio: p.PIO0,
+                dma: p.DMA_CH0,
+                power: p.PIN_23,
+                data: p.PIN_24,
+                select: p.PIN_25,
+                clock: p.PIN_29,
+            }),
             crash,
         }
     }

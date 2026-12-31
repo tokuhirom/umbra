@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pico 2 W 向けの計測用プログラムをビルドし、Flash と RAM の使用量を表にする (ADR 0019)。
+"""Pico 2 W 向けのファームウェアをビルドし、Flash と RAM の使用量を表にする (ADR 0019、0032)。
 
 使い方: tools/measure-size.py [--base 比べる元のツリー]
 """
@@ -11,32 +11,29 @@ import struct
 import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PROBE = "firmware/size-probe"
-STAGES = ["", "app", "sd", "ble", "secure"]
+FIRMWARE = "firmware/pico"
 RADIO = ("WIFI_FIRMWARE", "BT_FIRMWARE")
 
 KIB = 1024
-FLASH = 4096 * KIB
-RAM = 512 * KIB  # 別に 4KB の SRAM が 2 つあるが、数えない
-# ここから下は見積もり
-SETTINGS = 64 * KIB
-SLOTS = [768 * KIB, 1024 * KIB]
+PROGRAM = 2048 * KIB  # memory.x の FLASH
+RAM = 512 * KIB
+STACK = 48 * KIB  # board.rs の STACK_LEN
 
 
-def build(tree, stage):
+def build(tree):
     """ビルドして、できた ELF の中身を返す。"""
     cargo_home = os.environ.get("CARGO_HOME", pathlib.Path.home() / ".cargo")
     # パニックの位置として埋め込まれるパスの長さで、大きさが変わらないようにする
     remap = [f"--remap-path-prefix={tree}=/umbra", f"--remap-path-prefix={cargo_home}=/cargo"]
     target = tree / "target/size"
     subprocess.run(
-        ["cargo", "build", "--release", "--locked", "--quiet", "--features", stage],
-        cwd=tree / PROBE,
+        ["cargo", "build", "--release", "--locked", "--quiet", "--bin", "umbra"],
+        cwd=tree / FIRMWARE,
         env=os.environ
         | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(remap), "CARGO_TARGET_DIR": str(target)},
         check=True,
     )
-    return (target / "thumbv8m.main-none-eabihf/release/umbra-size-probe").read_bytes()
+    return (target / "thumbv8m.main-none-eabihf/release/umbra").read_bytes()
 
 
 def sections(elf):
@@ -71,30 +68,20 @@ def radio_firmware(elf):
             text = elf[names + name : elf.index(b"\0", names + name)].decode()
             if any(symbol in text for symbol in RADIO):
                 total += length
-    assert total, "無線チップ用のファームウェアが見つからない"
     return total
 
 
 def measure(tree):
     """(項目, Flash, 静的な RAM) の並び。最後が合計。"""
-    elves = {stage: build(tree, stage) for stage in STAGES}
-    used = {stage: usage(elf) for stage, elf in elves.items()}
-
-    def added(stage, before):
-        return tuple(a - b for a, b in zip(used[stage], used[before]))
-
+    elf = build(tree)
+    flash, ram = usage(elf)
     font = (tree / "crates/umbra-draw/fonts/shinonome16.umf").stat().st_size
-    radio = radio_firmware(elves["ble"])
-    app, ble = added("app", ""), added("ble", "sd")
+    radio = radio_firmware(elf)
     return [
-        ("土台 (起動、非同期の実行、ヒープ)", *used[""]),
-        ("アプリ (変換、編集、描画、画面とキー)", app[0] - font, app[1]),
+        ("プログラム", flash - font - radio, ram),
         ("フォント", font, 0),
-        ("SD カードと FAT32", *added("sd", "app")),
         ("無線チップ用のファームウェア", radio, 0),
-        ("無線の制御と BLE", ble[0] - radio, ble[1]),
-        ("BLE のペアリングと暗号化", *added("secure", "ble")),
-        ("**合計**", *used["secure"]),
+        ("**合計**", flash, ram),
     ]
 
 
@@ -116,22 +103,13 @@ def report(rows, base):
         print(line)
 
     _, flash, ram = rows[-1]
-    print("\n辞書に使える量の見積もり (Flash 4096 KiB、設定などに 64 KiB)\n")
-    print("| ファームウェアの枠 | 枠の残り | 1 面 | 更新用に 2 面 |")
-    print("| --- | ---: | ---: | ---: |")
-    for slot in SLOTS:
-        one, two = (FLASH - SETTINGS - n * slot for n in (1, 2))
-        print(f"| {slot // KIB} KiB | {kib(slot - flash)} KiB | {one // KIB} KiB | {two // KIB} KiB |")
-    print(f"\nスタックとヒープに使える RAM は {kib(RAM - ram)} KiB。")
-    print("\n計測用に組んだプログラムの値で、実機では動かしていない。前提は ADR 0019 にある。")
+    print(f"\nプログラムに割り当てた Flash の残りは {kib(PROGRAM - flash)} KiB、ヒープに使える RAM は {kib(RAM - STACK - ram)} KiB。")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=pathlib.Path)
     base = parser.parse_args().base
-    if base and not (base / PROBE).is_dir():
-        base = None  # 計測用プログラムが入る前のツリー
     report(measure(ROOT), base and measure(base.resolve()))
 
 
