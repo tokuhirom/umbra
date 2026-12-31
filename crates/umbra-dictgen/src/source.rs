@@ -13,6 +13,8 @@ pub struct Entry {
     pub left: u16,
     pub right: u16,
     pub cost: i16,
+    /// 辞書を縮めるときも必ず残す。
+    pub keep: bool,
 }
 
 /// 連接コスト表。`costs[right * lefts + left]`
@@ -41,6 +43,8 @@ pub struct Source {
     /// 文脈 ID ごとに、前の語にくっつく語かどうか。
     pub functional: Vec<bool>,
     pub unknown_id: u16,
+    /// 連接コスト表をまとめるときに、ほかと混ぜない文脈 ID。
+    pub apart: Vec<u16>,
     pub unknown_cost: i16,
     index: HashMap<String, (usize, usize)>,
     longest: usize,
@@ -52,7 +56,7 @@ const UNKNOWN_COST: i16 = 4000;
 /// 「読み、表記、新しいコスト」のタブ区切り。`#` で始まる行は読み飛ばす。
 const ADJUSTMENTS: &str = include_str!("adjust.tsv");
 
-/// 元のデータのままでは変換がおかしくなる語のコストを置き換える。
+/// 元のデータのままでは変換がおかしくなる語のコストを置き換え、必ず残すようにする。
 /// 書式が違うか、当てはまる語のない行があれば、その行を返す。
 fn adjust<'a>(entries: &mut [Entry], adjustments: &'a str) -> Result<(), &'a str> {
     for line in adjustments.lines().filter(|l| !l.starts_with('#')) {
@@ -65,7 +69,7 @@ fn adjust<'a>(entries: &mut [Entry], adjustments: &'a str) -> Result<(), &'a str
         let cost = cost.parse().map_err(|_| line)?;
         let mut found = false;
         for e in entries.iter_mut().filter(|e| e.reading == reading && e.surface == surface) {
-            e.cost = cost;
+            (e.cost, e.keep) = (cost, true);
             found = true;
         }
         if !found {
@@ -92,7 +96,16 @@ impl Source {
             }
         }
         let longest = entries.iter().map(|e| e.reading.len()).max().unwrap_or(0);
-        Self { entries, matrix, functional, unknown_id, unknown_cost: UNKNOWN_COST, index, longest }
+        Self {
+            entries,
+            matrix,
+            functional,
+            unknown_id,
+            apart: Vec::new(),
+            unknown_cost: UNKNOWN_COST,
+            index,
+            longest,
+        }
     }
 
     pub fn load(dir: &Path) -> io::Result<Self> {
@@ -100,6 +113,7 @@ impl Source {
 
         let mut functional = Vec::new();
         let mut unknown_id = 0;
+        let mut apart = Vec::new();
         for line in fs::read_to_string(dir.join("id.def"))?.lines() {
             let (id, pos) = line.split_once(' ').ok_or_else(|| bad("id.def"))?;
             functional.push(
@@ -115,6 +129,11 @@ impl Source {
                 .iter()
                 .any(|p| pos.starts_with(p)),
             );
+            // 「変換」「使用」など 1 語だけの品詞。語のコストは 0 で、出やすさは連接コストだけで決まる。
+            // ほかと混ぜると、「変換する」が同じ読みの「返還する」に負ける
+            if pos.starts_with("名詞,サ変接続,") && !pos.ends_with(",*") {
+                apart.push(id.parse().map_err(|_| bad("id.def"))?);
+            }
             if pos == "名詞,一般,*,*,*,*,*" {
                 unknown_id = id.parse().map_err(|_| bad("id.def"))?;
             }
@@ -143,11 +162,12 @@ impl Source {
                     left: left.parse().map_err(|_| bad("left id"))?,
                     right: right.parse().map_err(|_| bad("right id"))?,
                     cost: cost.parse().map_err(|_| bad("cost"))?,
+                    keep: false,
                 });
             }
         }
         adjust(&mut entries, ADJUSTMENTS).map_err(|line| bad(&format!("adjust.tsv: {line}")))?;
-        Ok(Self::new(entries, Matrix { lefts, costs }, functional, unknown_id))
+        Ok(Self { apart, ..Self::new(entries, Matrix { lefts, costs }, functional, unknown_id) })
     }
 }
 
@@ -204,10 +224,11 @@ mod tests {
             left: 0,
             right: 0,
             cost: 0,
+            keep: false,
         };
         let mut entries = [entry("ご"), entry("御")];
         assert_eq!(adjust(&mut entries, "# 注釈\nご\tご\t1000\n"), Ok(()));
-        assert_eq!(entries.each_ref().map(|e| e.cost), [1000, 0]);
+        assert_eq!(entries.each_ref().map(|e| (e.cost, e.keep)), [(1000, true), (0, false)]);
         assert_eq!(adjust(&mut entries, "ご\t語\t1"), Err("ご\t語\t1"));
         assert_eq!(adjust(&mut entries, "ご\tご"), Err("ご\tご"));
     }
