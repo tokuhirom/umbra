@@ -1988,7 +1988,7 @@ version = "0.1.0"
 
 [[package]]
 name = "umbra-pico"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "bt-hci 0.8.1",
  "cortex-m",
