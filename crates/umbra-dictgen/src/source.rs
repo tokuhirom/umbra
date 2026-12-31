@@ -49,6 +49,32 @@ pub struct Source {
 /// 辞書にない 1 文字のコスト。開発用データで選んだ値。
 const UNKNOWN_COST: i16 = 4000;
 
+/// 「読み、表記、新しいコスト」のタブ区切り。`#` で始まる行は読み飛ばす。
+const ADJUSTMENTS: &str = include_str!("adjust.tsv");
+
+/// 元のデータのままでは変換がおかしくなる語のコストを置き換える。
+/// 書式が違うか、当てはまる語のない行があれば、その行を返す。
+fn adjust<'a>(entries: &mut [Entry], adjustments: &'a str) -> Result<(), &'a str> {
+    for line in adjustments.lines().filter(|l| !l.starts_with('#')) {
+        let mut col = line.split('\t');
+        let (Some(reading), Some(surface), Some(cost), None) =
+            (col.next(), col.next(), col.next(), col.next())
+        else {
+            return Err(line);
+        };
+        let cost = cost.parse().map_err(|_| line)?;
+        let mut found = false;
+        for e in entries.iter_mut().filter(|e| e.reading == reading && e.surface == surface) {
+            e.cost = cost;
+            found = true;
+        }
+        if !found {
+            return Err(line);
+        }
+    }
+    Ok(())
+}
+
 impl Source {
     pub fn new(
         mut entries: Vec<Entry>,
@@ -120,6 +146,7 @@ impl Source {
                 });
             }
         }
+        adjust(&mut entries, ADJUSTMENTS).map_err(|line| bad(&format!("adjust.tsv: {line}")))?;
         Ok(Self::new(entries, Matrix { lefts, costs }, functional, unknown_id))
     }
 }
@@ -162,5 +189,26 @@ impl Dictionary for Source {
 
     fn unknown(&self) -> (u16, i16) {
         (self.unknown_id, self.unknown_cost)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adjustments_replace_costs_and_reject_unknown_words() {
+        let entry = |surface: &str| Entry {
+            reading: "ご".into(),
+            surface: surface.into(),
+            left: 0,
+            right: 0,
+            cost: 0,
+        };
+        let mut entries = [entry("ご"), entry("御")];
+        assert_eq!(adjust(&mut entries, "# 注釈\nご\tご\t1000\n"), Ok(()));
+        assert_eq!(entries.each_ref().map(|e| e.cost), [1000, 0]);
+        assert_eq!(adjust(&mut entries, "ご\t語\t1"), Err("ご\t語\t1"));
+        assert_eq!(adjust(&mut entries, "ご\tご"), Err("ご\tご"));
     }
 }
