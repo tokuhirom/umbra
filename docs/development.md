@@ -63,7 +63,7 @@ PR ごとに CI で動きます。
 PC だけで動きます。
 
 ```console
-$ venv/bin/pip install bumble==0.0.236
+$ venv/bin/pip install bumble==0.0.236 rootcanal==1.13.0
 $ cargo build --release -p umbra-sim --bin umbra-sim --example phone
 $ (cd firmware/ble && cargo build --release --features host)
 $ venv/bin/python firmware/ble/e2e/test.py target/release/umbra-sim firmware/ble/target/release/umbra-ble-link target/release/examples/phone

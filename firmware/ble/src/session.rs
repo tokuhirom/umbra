@@ -42,9 +42,6 @@ pub async fn run<T: Packets>(packets: T, address: [u8; 6], port: &Port) -> Resul
         .set_io_capabilities(IoCapabilities::DisplayYesNo)
         .build();
     let known = port.peer().map(|peer| peer.0);
-    if let Some(bond) = known.clone() {
-        let _ = stack.add_bond_information(bond);
-    }
     let finder = Finder { known: known.map(|bond| bond.identity), ..Finder::default() };
     let mut runner = stack.runner();
     match select(runner.run_with_handler(&finder), talk(&stack, &finder, port)).await {
@@ -62,6 +59,14 @@ async fn talk<T: Packets>(
         Either::First(()) => return Ok(()),
         Either::Second(target) => target?,
     };
+    // 相手のアドレスは変わるが、見分けるのは `Finder` でする。TrouBLE に見分ける鍵まで渡すと、探している途中で
+    // 無線の部品も見分け始めて、見つけたときのアドレスではつながらなくなる
+    if let Some(Peer(mut bond)) = port.peer()
+        && bond.identity.match_address(&target)
+    {
+        bond.identity = Identity { addr: target, irk: None };
+        let _ = stack.add_bond_information(bond);
+    }
     loop {
         let connecting = limited(CONNECT_TIMEOUT, connect(stack, target));
         let connection = match select(port.close.wait(), connecting).await {

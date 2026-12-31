@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ファームウェアと同じ BLE スタックで、書いた原稿が相手に届くことを、仮想の BLE で確かめる。
 
-無線の部品と相手の BLE は Bumble、相手の保存は umbra-gate が受け持つ。Android を使う試験は android/e2e にある。
+無線の部品は、Android のエミュレータと同じ RootCanal。相手の BLE は Bumble、相手の保存は umbra-gate が受け持つ。Android を使う試験は android/e2e にある。
 
 使い方: test.py <umbra-sim> <umbra-ble-link> <umbra-sim の examples/phone>
 """
@@ -9,29 +9,20 @@
 import asyncio
 import pathlib
 import re
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 
-from bumble.controller import Controller
 from bumble.core import AdvertisingData, UUID
 from bumble.device import Device, DeviceConfiguration
 from bumble.gatt import Characteristic, Service
-from bumble.hci import (
-    HCI_COMMAND_STATUS_PENDING,
-    Address,
-    HCI_Command_Complete_Event,
-    HCI_Encryption_Change_Event,
-    HCI_ErrorCode,
-    HCI_LE_Set_Random_Address_Command,
-    HCI_StatusReturnParameters,
-    LeFeatureMask,
-)
+from bumble.hci import Address, HCI_LE_Set_Random_Address_Command
 from bumble.host import Host
-from bumble.link import LocalLink
 from bumble.pairing import PairingConfig, PairingDelegate
-from bumble.transport.common import StreamPacketSource
+from bumble.transport import open_transport
+from rootcanal.binaries import get_package_binary_resource_path
 
 SIM, LINK, PHONE = (str(pathlib.Path(path).resolve()) for path in sys.argv[1:4])
 SERVICE = "7cca2b3b-1ee9-422f-9571-6ce0895bb3fc"
@@ -57,25 +48,14 @@ class User(PairingDelegate):
 class Phone:
     """受信アプリを入れたスマホ。アドレスは、Android と同じく時々変わる。"""
 
-    def __init__(self, link, work, name):
+    def __init__(self, radio, work, name):
+        self.radio, self.name, self.keys = radio, name, work / name / "keys.json"
+        self.lost = asyncio.Event()
         self.vault = work / name / "vault"
         self.private = work / name / "private"
         self.vault.mkdir(parents=True)
         self.private.mkdir()
         self.user = User()
-        config = DeviceConfiguration(name=name, le_privacy_enabled=True, irk=name.encode().ljust(16, b"."))
-        config.keystore = f"JsonKeyStore:{work / name / 'keys.json'}"
-        host = Host()
-        host.controller = Controller(name, link=link)
-        self.device = Device(host=host, config=config)
-        self.device.pairing_config_factory = lambda _: PairingConfig(sc=True, mitm=True, bonding=True, delegate=self.user)
-        needs_encryption = Characteristic.WRITEABLE | Characteristic.WRITE_REQUIRES_ENCRYPTION
-        upload = Characteristic(UPLOAD, Characteristic.Properties.WRITE_WITHOUT_RESPONSE, needs_encryption, bytes(1))
-        self.reply = Characteristic(REPLY, Characteristic.Properties.NOTIFY, Characteristic.READABLE, bytes(1))
-        self.device.add_service(Service(SERVICE, [upload, self.reply]))
-        upload.on("write", lambda connection, value: self.receive(value))
-        self.device.on("connection", self.connected)
-        self.lost = asyncio.Event()
 
     def connected(self, connection):
         self.lost.clear()
@@ -85,6 +65,17 @@ class Phone:
         self.gate.stdin.write(len(value).to_bytes(2, "little") + value)
 
     async def start(self):
+        config = DeviceConfiguration(name=self.name, le_privacy_enabled=True, irk=self.name.encode().ljust(16, b"."))
+        config.keystore = f"JsonKeyStore:{self.keys}"
+        self.chip = await open_transport(f"tcp-client:{self.radio.address}")
+        self.device = Device(host=Host(self.chip.source, self.chip.sink), config=config)
+        self.device.pairing_config_factory = lambda _: PairingConfig(sc=True, mitm=True, bonding=True, delegate=self.user)
+        needs_encryption = Characteristic.WRITEABLE | Characteristic.WRITE_REQUIRES_ENCRYPTION
+        upload = Characteristic(UPLOAD, Characteristic.Properties.WRITE_WITHOUT_RESPONSE, needs_encryption, bytes(1))
+        self.reply = Characteristic(REPLY, Characteristic.Properties.NOTIFY, Characteristic.READABLE, bytes(1))
+        self.device.add_service(Service(SERVICE, [upload, self.reply]))
+        upload.on("write", lambda connection, value: self.receive(value))
+        self.device.on("connection", self.connected)
         self.gate = await asyncio.create_subprocess_exec(
             PHONE, self.vault, self.private, stdin=subprocess.PIPE, stdout=subprocess.PIPE
         )
@@ -102,6 +93,8 @@ class Phone:
             await self.device.notify_subscribers(self.reply, await self.gate.stdout.readexactly(size))
 
     async def change_address(self):
+        # 切れた後に、また知らせ始めるのを待つ
+        await asyncio.sleep(1)
         await self.device.stop_advertising()
         # Bumble 0.0.236 の update_rpa は、無線の側に前のアドレスを渡す
         address = Address.generate_private_address(self.device.irk)
@@ -114,59 +107,38 @@ class Phone:
         return {str(path.relative_to(self.vault)): path.read_text() for path in paths}
 
     async def stop(self):
-        await self.device.stop_advertising()
         self.answering.cancel()
         self.gate.terminate()
         await self.gate.wait()
-
-
-class Chip(Controller):
-    """Pico 2 W の無線チップに近づけたもの。"""
-
-    le_features = Controller.le_features & ~LeFeatureMask.LE_EXTENDED_ADVERTISING
-
-    def on_hci_le_remove_device_from_resolving_list_command(self, command):
-        """Bumble にはなく、返事もしないので、呼んだ側が止まる。"""
-        result = HCI_StatusReturnParameters(HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR)
-        self.send_hci_packet(HCI_Command_Complete_Event(1, command.op_code, result))
-
-    # 相手がペアリングを忘れたことにする
-    forgotten = False
-
-    def on_hci_le_enable_encryption_command(self, command):
-        if not Chip.forgotten:
-            return super().on_hci_le_enable_encryption_command(command)
-        Chip.forgotten = False
-        self._send_hci_command_status(HCI_COMMAND_STATUS_PENDING, command.op_code)
-        reason = HCI_ErrorCode.PIN_OR_KEY_MISSING_ERROR
-        self.send_hci_packet(HCI_Encryption_Change_Event(reason, command.connection_handle, 0))
+        await self.chip.close()
 
 
 class Radio:
-    """PicoCalc の無線チップ。つなぐたびに、電源を入れ直したことにする。"""
-
-    def __init__(self, link):
-        self.link = link
+    """電波と無線の部品。つなぐたびに、部品が 1 つ増える。"""
 
     async def start(self):
-        server = await asyncio.start_server(self.serve, "127.0.0.1", 0)
-        self.address = "127.0.0.1:%d" % server.sockets[0].getsockname()[1]
+        servers = [socket.create_server(("127.0.0.1", 0)) for _ in range(4)]
+        ports = [server.getsockname()[1] for server in servers]
+        for server in servers:
+            server.close()
+        self.address = f"127.0.0.1:{ports[0]}"
+        names = ["hci_port", "test_port", "link_port", "link_ble_port"]
+        self.process = await asyncio.create_subprocess_exec(
+            get_package_binary_resource_path("rootcanal"),
+            *(f"-{name}={port}" for name, port in zip(names, ports)),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        for _ in range(100):
+            try:
+                return socket.create_connection(("127.0.0.1", ports[0])).close()
+            except ConnectionRefusedError:
+                await asyncio.sleep(0.1)
+        raise AssertionError("RootCanal が動き始めない")
 
-    async def serve(self, reader, writer):
-        source = StreamPacketSource()
-
-        class Sink:
-            def on_packet(self, packet):
-                writer.write(packet)
-
-        controller = Chip("pico", host_source=source, host_sink=Sink(), link=self.link)
-        while data := await reader.read(4096):
-            source.data_received(data)
-        # 切らずに消えたら、相手からも切れたように見せる
-        for connection in list(controller.le_connections.values()):
-            controller.on_le_disconnected(connection, 8)
-        self.link.remove_controller(controller)
-        writer.close()
+    async def stop(self):
+        self.process.terminate()
+        await self.process.wait()
 
 
 class Pico:
@@ -200,9 +172,16 @@ def expect(phone, files):
 
 
 async def run(work):
-    link = LocalLink()
-    radio, phone = Radio(link), Phone(link, work, "phone")
+    radio = Radio()
     await radio.start()
+    try:
+        await scenario(radio, work)
+    finally:
+        await radio.stop()
+
+
+async def scenario(radio, work):
+    phone = Phone(radio, work, "phone")
     pico = Pico(radio, work)
 
     step("相手がいなければ、あきらめる")
@@ -232,7 +211,7 @@ async def run(work):
     assert len(phone.user.numbers) == asked
 
     step("ほかの人のスマホが近くにあっても、いつもの相手に送る")
-    stranger = Phone(link, work, "stranger")
+    stranger = Phone(radio, work, "stranger")
     await stranger.start()
     await pico.sync("- ")
     expect(phone, {"無題.md": "私の名前- - "})
@@ -255,7 +234,7 @@ async def run(work):
     assert len(phone.user.numbers) == asked + 1
 
     step("相手が忘れていても、ペアリングし直す")
-    Chip.forgotten = True
+    await phone.device.keystore.delete_all()
     await pico.sync("- ")
     assert len(phone.user.numbers) == asked + 2
     await pico.sync("- ")
