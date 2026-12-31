@@ -29,9 +29,19 @@ $ rustup target add thumbv8m.main-none-eabihf
 $ tools/measure-size.py
 ```
 
-Pico 2 W 向けに、BLE まで組み込んだ計測用のプログラム (`firmware/size-probe`) をビルドして、機能ごとの大きさを
-表にします。実機で動かすためのものではありません。PR では、マージ先からの変化が自動でコメントされます。
-前提と結果は [ADR 0019](adr/0019-flash-budget.md) にあります。
+ファームウェアをビルドして、大きさを表にします。PR では、マージ先からの変化が自動でコメントされます。
+前提は [ADR 0019](adr/0019-flash-budget.md)、BLE を入れたときの値は [ADR 0032](adr/0032-ble-in-firmware.md) にあります。
+
+## 起動しない配置を、書き込む前に見つける
+
+```console
+$ python3 -m venv venv && venv/bin/pip install unicorn==2.1.4
+$ tools/package-firmware.sh
+$ venv/bin/python tools/boot-test.py target/firmware/umbra.uf2 target/firmware/umbra.elf
+```
+
+変数、スタック、ヒープの場所を調べ、起動の初めを Cortex-M33 のエミュレータで動かします。周辺回路に触った所で終わるので、
+その先は確かめません。CI でも動きます。
 
 ## Android との同期
 
@@ -48,6 +58,16 @@ $ (cd android && UMBRA_TRACES=/tmp/traces.txt ./gradlew :gate:test)
 
 [`android/e2e`](../android/e2e) は、シミュレータで書いた原稿が仮想の BLE を通り、エミュレータのアプリに届くことを確かめます。
 PR ごとに CI で動きます。
+
+どちらの試験でも、PicoCalc の側はファームウェアと同じ BLE スタック ([`firmware/ble`](../firmware/ble)) です。Android なしの試験は
+PC だけで動きます。
+
+```console
+$ venv/bin/pip install bumble==0.0.236 rootcanal==1.13.0
+$ cargo build --release -p umbra-sim --bin umbra-sim --example phone
+$ (cd firmware/ble && cargo build --release --features host)
+$ venv/bin/python firmware/ble/e2e/test.py target/release/umbra-sim firmware/ble/target/release/umbra-ble-link target/release/examples/phone
+```
 
 ## 変換辞書を作って質を測る
 

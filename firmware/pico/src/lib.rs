@@ -8,6 +8,7 @@ pub mod card;
 pub mod kept;
 pub mod lcd;
 pub mod panel;
+pub mod radio;
 pub mod stats;
 pub mod usb;
 

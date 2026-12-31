@@ -212,6 +212,38 @@ fn the_result_does_not_hide_candidates() {
 }
 
 #[test]
+fn asks_whether_the_numbers_match_without_disturbing_the_text() {
+    let mut d = desk(MemoryStorage::default());
+    press(&mut d, "- <esc>yka");
+    d.ask_pairing(Some(12_345));
+    assert_eq!(dock(&mut d), "スマホに 012 345 と出ていますか?");
+    // 書いている途中に押したキーでは、答えたことにも、打ったことにもならない
+    press(&mut d, "y<enter>");
+    assert_eq!((d.take_pairing_answer(), dock(&mut d).contains("012")), (None, true));
+    press(&mut d, "=");
+    assert_eq!((d.take_pairing_answer(), d.take_pairing_answer()), (Some(true), None));
+    assert_eq!(dock(&mut d), "か");
+    d.ask_pairing(Some(0));
+    press(&mut d, "<esc>");
+    assert_eq!(d.take_pairing_answer(), Some(false));
+
+    d.ask_pairing(Some(1));
+    d.ask_pairing(None);
+    d.link_failed("ペアリングできませんでした");
+    assert_eq!(dock(&mut d), "か");
+    press(&mut d, "<enter>");
+    assert_eq!(
+        (state(&d), dock(&mut d).as_str()),
+        (SyncState::Failed, "ペアリングできませんでした")
+    );
+    // 終わった後に届いた失敗では、上書きしない
+    d.link_failed("別の理由");
+    assert_eq!(dock(&mut d), "ペアリングできませんでした");
+    press(&mut d, "=");
+    assert_eq!(d.app.editor().text(), "- か=");
+}
+
+#[test]
 fn a_single_file_is_not_synced() {
     let storage = MemoryStorage::default();
     let mut d = Desk::open(storage, LatticeConverter::new(MockDictionary), "a.md").unwrap();

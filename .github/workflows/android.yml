@@ -24,6 +24,8 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
       - run: cargo +stable build --release --locked -p umbra-sim
+      - run: cargo +stable build --release --locked --features host
+        working-directory: firmware/ble
       - run: JAVA_HOME="$JAVA_HOME_21_X64" ./gradlew --no-daemon :app:assembleDebug
         working-directory: android
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -38,4 +40,4 @@ jobs:
       - run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" -q install 'bumble[android]==0.0.236'
-      - run: android/e2e/run.sh android/app/build/outputs/apk/debug/app-debug.apk target/release/umbra-sim "$RUNNER_TEMP/venv/bin/python"
+      - run: android/e2e/run.sh android/app/build/outputs/apk/debug/app-debug.apk target/release/umbra-sim firmware/ble/target/release/umbra-ble-link "$RUNNER_TEMP/venv/bin/python"

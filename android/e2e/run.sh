@@ -1,10 +1,10 @@
 #!/bin/bash
-# シミュレータで書いた原稿が、仮想の BLE を通って Android の受信アプリに届くことを確かめる。
+# シミュレータで書いた原稿が、ファームウェアと同じ BLE スタックから仮想の BLE を通って Android の受信アプリに届くことを確かめる。
 #
-# 使い方: android/e2e/run.sh <受信アプリの APK> <umbra-sim> <Bumble を入れた Python>
+# 使い方: android/e2e/run.sh <受信アプリの APK> <umbra-sim> <umbra-ble-link> <Bumble を入れた Python>
 # Android SDK (ANDROID_HOME) と、KVM を使える Linux が要る。
 set -euo pipefail
-apk=$1 sim=$2 python=$3
+apk=$1 sim=$2 link=$3 python=$4
 here=$(cd "$(dirname "$0")" && pwd)
 adb="$ANDROID_HOME/platform-tools/adb"
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
@@ -45,7 +45,7 @@ attempt() (
     sleep 5
   done
   "$adb" install "$apk"
-  "$python" -u "$here/test.py" "$apk" "$sim" "$work"
+  "$python" -u "$here/test.py" "$apk" "$sim" "$link" "$work"
 )
 
 # 75 は、仮想の BLE が止まって確かめられなかったとき (test.py の check_radio)。ほかの失敗ではやり直さない

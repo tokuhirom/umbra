@@ -60,3 +60,33 @@ jobs:
           name: firmware
           path: ${{ runner.temp }}/firmware
           if-no-files-found: error
+      # 起動しないメモリの配置を、書き込む前に見つける
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" -q install unicorn==2.1.4
+          built=firmware/pico/target/thumbv8m.main-none-eabihf/release
+          "$RUNNER_TEMP/venv/bin/python" tools/boot-test.py \
+            "$RUNNER_TEMP/firmware/umbra.uf2" $built/umbra "$RUNNER_TEMP/firmware/umbra-check.uf2" $built/check
+
+  # ファームウェアと同じ BLE スタックで書いたものを送り、仮想の BLE を通って届くことを確かめる
+  ble:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: rustup default stable
+      - run: cargo fmt --check
+        working-directory: firmware/ble
+      - run: cargo clippy --all-targets --features host --locked -- -D warnings
+        working-directory: firmware/ble
+      - run: cargo test --features host --locked
+        working-directory: firmware/ble
+      - run: cargo build --release --features host --locked
+        working-directory: firmware/ble
+      - run: cargo build --release --locked -p umbra-sim --bin umbra-sim --example phone
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" -q install bumble==0.0.236 rootcanal==1.13.0
+          "$RUNNER_TEMP/venv/bin/python" -u firmware/ble/e2e/test.py target/release/umbra-sim \
+            firmware/ble/target/release/umbra-ble-link target/release/examples/phone

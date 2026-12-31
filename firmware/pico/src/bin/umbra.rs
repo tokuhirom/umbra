@@ -11,13 +11,16 @@ use core::convert::Infallible;
 
 use embassy_executor::Spawner;
 use embassy_time::{Instant, Timer};
+use static_cell::StaticCell;
 use umbra_app::{Desk, Meters};
+use umbra_ble::Port;
 use umbra_hal::{Clock, Key, Keyboard, Storage, Time};
 use umbra_ime::image::{HEADER_LEN, ImageDictionary, total_len};
 use umbra_ime::{Converter, LatticeConverter, mock::MockDictionary};
 use umbra_pico::board::{self, Alive, Board, PicoBattery, PicoKeyboard};
 use umbra_pico::card::{Card, Error, later};
 use umbra_pico::panel::Painter;
+use umbra_pico::radio::Radio;
 use umbra_pico::{VERSION, log, stats, usb};
 use umbra_picocalc::stats::Kind;
 
@@ -56,6 +59,17 @@ struct Machine {
     painter: Painter,
     keyboard: PicoKeyboard,
     alive: Alive,
+    port: &'static Port,
+}
+
+#[embassy_executor::task]
+async fn sync(radio: Radio, port: &'static Port) -> ! {
+    radio.serve(port).await
+}
+
+/// `Desk` に渡す、起動してからの時間。
+fn since_start(now: Instant) -> core::time::Duration {
+    core::time::Duration::from_micros(now.as_micros())
 }
 
 impl Machine {
@@ -142,7 +156,10 @@ impl Machine {
             )
         };
         self.painter.show(title, text, help);
+        desk.link_failed("同期をやめました");
         loop {
+            // 切り終わるまで動かす
+            umbra_ble::drive(desk, self.port, since_start(Instant::now()));
             let key = self.key().await;
             if self.refuse_bootsel(desk) {
                 return;
@@ -195,12 +212,13 @@ impl Machine {
             }
             desk.storage().is_present();
             let now = Instant::now();
-            desk.tick(core::time::Duration::from_micros(now.as_micros()));
+            desk.tick(since_start(now));
+            umbra_ble::drive(desk, self.port, since_start(now));
             if let Some(time) = desk.take_time() {
                 meters.clock_mut().0 = Some((time, now));
                 desk.storage().set_time(time);
             }
-            meters.update(&mut desk.app, core::time::Duration::from_micros(now.as_micros()));
+            meters.update(&mut desk.app, since_start(now));
             let (rects, refreshed) = stats::timed(Kind::Refresh, 1, || desk.app.refresh());
             let painted = self.painter.paint(desk.app.screen(), &rects);
             if handled > 0 {
@@ -215,8 +233,11 @@ impl Machine {
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    let Board { lcd, keyboard, battery, mut card, watchdog, crash } = Board::start(spawner).await;
-    let mut machine = Machine { painter: Painter::new(lcd), keyboard, alive: watchdog };
+    let Board { lcd, keyboard, battery, mut card, watchdog, radio, crash } =
+        Board::start(spawner).await;
+    static PORT: StaticCell<Port> = StaticCell::new();
+    let port: &Port = PORT.init(Port::new());
+    let mut machine = Machine { painter: Painter::new(lcd), keyboard, alive: watchdog, port };
     if let Some((reason, before)) = crash {
         // SD が原因でも理由が分かるよう、先に画面に出す
         let title = "前回、途中で止まりました";
@@ -235,6 +256,13 @@ async fn main(spawner: Spawner) {
         None => Box::new(LatticeConverter::new(MockDictionary)),
     };
     let mut desk = Desk::resume(card, converter);
+    match sync(radio, port) {
+        Ok(task) => {
+            spawner.spawn(task);
+            desk.enable_sync();
+        }
+        Err(e) => log!("同期を使えません: {e:?}"),
+    }
     if !has_dictionary {
         log!("変換辞書がありません");
         desk.app.notify("変換辞書がありません。書き込んでください");

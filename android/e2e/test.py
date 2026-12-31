@@ -8,8 +8,9 @@ import threading
 import time
 import xml.etree.ElementTree as ElementTree
 
-APK, SIM, WORK = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
-LINK = pathlib.Path(__file__).resolve().parents[2] / "tools/ble-link.py"
+APK, SIM, LINK, WORK = *sys.argv[1:4], pathlib.Path(sys.argv[4])
+RADIO = pathlib.Path(__file__).with_name("radio.py")
+PORT = 7410
 APP = "io.github.tokuhirom.umbra"
 VAULT = "/sdcard/Documents"
 CARD = WORK / "card"
@@ -94,7 +95,7 @@ def is_waiting():
 def sync(keys, link_options="", ok=True):
     """シミュレータでキーを打ち、同期が終わるまで待つ。"""
     CARD.mkdir(exist_ok=True)
-    link = f"{sys.executable} {LINK} android-netsim --state {WORK / 'state'} {link_options}"
+    link = f"{LINK} 127.0.0.1:{PORT} --state {WORK / 'state'} {link_options}"
     started = time.monotonic()
     result = subprocess.run(
         [SIM, "--link", link, "--script", f"{keys}<esc>y", str(CARD)], capture_output=True, timeout=180
@@ -148,7 +149,46 @@ def step(name):
     print(f"\n== {name}")
 
 
+def pair(keys="watashinonamae<space><enter>"):
+    """数字を見比べて許可する人の役をしながら、同期する。"""
+    failure, shown = [], []
+
+    def accept():
+        try:
+            wait_for("a pairing request", lambda: "pair" in shell("dumpsys notification --noredact").lower() or find("Pair.*", screen()))
+            if not find("Pair", screen()):
+                shell("cmd statusbar expand-notifications")
+                tap("Pair.*")
+            wait_for("the pairing dialog", lambda: find("Pair", screen()))
+            shown.extend(re.findall(r"\b\d{6}\b", " ".join(node.get("text", "") for node in screen())))
+            tap("Pair")
+        except Exception as e:
+            failure.append(e)
+
+    accepting = threading.Thread(target=accept)
+    accepting.start()
+    try:
+        output, messages = sync(keys)
+    finally:
+        accepting.join()
+        if failure:
+            print("pairing:", failure[0])
+    assert "--:--" not in output, output
+    number = re.search(r"数字は (\d{6})", messages)[1]
+    assert number in shown, f"PicoCalc shows {number}, Android shows {shown}"
+    shell("cmd statusbar collapse")
+
+
 def main():
+    radio = subprocess.Popen([sys.executable, RADIO, str(PORT)], stdout=subprocess.PIPE)
+    try:
+        radio.stdout.readline()
+        run()
+    finally:
+        radio.terminate()
+
+
+def run():
     step("画面から設定する")
     shell("logcat -c")
     shell(f"am start -W -n {APP}/.MainActivity")
@@ -161,29 +201,8 @@ def main():
     wait_for("advertising", is_waiting)
 
     step("ペアリングして、書いたものを送る")
-    failure = []
-
-    def accept():
-        try:
-            wait_for("a pairing request", lambda: "pair" in shell("dumpsys notification --noredact").lower() or find("Pair.*", screen()))
-            if not find("Pair", screen()):
-                shell("cmd statusbar expand-notifications")
-                tap("Pair.*")
-            tap("Pair")
-        except Exception as e:
-            failure.append(e)
-
-    accepting = threading.Thread(target=accept)
-    accepting.start()
-    try:
-        output, _ = sync("watashinonamae<space><enter>")
-    finally:
-        accepting.join()
-        if failure:
-            print("pairing:", failure[0])
-    assert "--:--" not in output, output
+    pair()
     expect({"無題.md": "私の名前"})
-    shell("cmd statusbar collapse")
 
     step("書き足すと、同じファイルが新しくなる")
     sync("<end>- - ")
@@ -215,12 +234,17 @@ def main():
     assert sent < len(long.encode()) - 30000, f"started over: {sent} bytes"
     expect(conflict | {"日記/長い.md": "わがはい" + long[1:]})
 
+    step("PicoCalc が鍵をなくしたら、ペアリングし直す")
+    (WORK / "state/pairing").unlink()
+    pair("- ")
+    assert vault()["日記/長い.md"].startswith("わがはい- 輩は猫"), summary(vault())
+
     step("アプリを更新しても受け取り続ける")
     shell("logcat -c")
     adb("install", "-r", APK)
     wait_for("advertising", is_waiting)
     sync("- ")
-    assert vault()["日記/長い.md"].startswith("わがはい- 輩は猫"), summary(vault())
+    assert vault()["日記/長い.md"].startswith("わがはい- - 輩は猫"), summary(vault())
 
     step("受け取りを止める")
     shell(f"am start -W -n {APP}/.MainActivity")
@@ -228,7 +252,7 @@ def main():
     assert any("日記/長い.md" in n.get("text", "") for n in nodes), [n.get("text") for n in nodes]
     tap("受け取る")
     wait_for("the service to stop", lambda: "state: 止まっています" in log())
-    sync("", "--scan 5", ok=False)
+    sync("", ok=False)
     print("\nOK")
 
 

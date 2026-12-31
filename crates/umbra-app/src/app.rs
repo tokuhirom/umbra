@@ -42,6 +42,8 @@ pub enum Effect {
     },
     /// ファイルをゴミ箱に移す。
     Trash(String),
+    /// ペアリングの数字が、相手の画面と同じだったか。
+    Paired(bool),
     /// ユーザー辞書に登録する。
     AddWord {
         reading: String,
@@ -74,6 +76,8 @@ pub struct App<C> {
     finder: Option<Finder>,
     /// 消してよいかを尋ねているファイル。
     trashing: Option<String>,
+    /// 相手の画面と同じかを尋ねている、ペアリングの数字。
+    pairing: Option<u32>,
     last_query: String,
     /// ドックに出す一時的なメッセージ。次のキーで消える。
     notice: Option<String>,
@@ -99,6 +103,7 @@ impl<C: Converter> App<C> {
             picker: None,
             finder: None,
             trashing: None,
+            pairing: None,
             last_query: String::new(),
             notice: None,
             unsaved_warning: false,
@@ -153,6 +158,15 @@ impl<C: Converter> App<C> {
 
     pub fn notify(&mut self, message: &str) {
         self.notice = Some(message.into());
+    }
+
+    /// 相手の画面と同じ数字かを尋ねる。`None` なら、尋ねるのをやめる。
+    pub(crate) fn ask_pairing(&mut self, number: Option<u32>) {
+        self.pairing = number;
+    }
+
+    pub(crate) fn is_asking_pairing(&self) -> bool {
+        self.pairing.is_some()
     }
 
     pub fn path(&self) -> &str {
@@ -211,6 +225,16 @@ impl<C: Converter> App<C> {
     }
 
     pub fn handle(&mut self, event: KeyEvent) -> Option<Effect> {
+        if self.pairing.is_some() {
+            // 打っている途中に急に尋ねるので、日本語を打つときに使わないキーで答える
+            let same = match event.key {
+                Key::Char('=') => true,
+                Key::Esc => false,
+                _ => return None,
+            };
+            self.pairing = None;
+            return Some(Effect::Paired(same));
+        }
         self.notice = None;
         if self.command_bar {
             return self.handle_command(event.key);
@@ -479,7 +503,12 @@ impl<C: Converter> App<C> {
     }
 
     fn draw_dock(&self, grid: &mut Grid<DOCK_ROWS>) {
-        if self.unsaved_warning {
+        if let Some(number) = self.pairing {
+            let (first, last) = (number / 1000, number % 1000);
+            let line = format!("スマホに {first:03} {last:03} と出ていますか?");
+            grid.put_str(0, 0, &line, Style::Normal);
+            grid.put_str(1, 0, "=:同じ (スマホも許可する) Esc:やめる", Style::Normal);
+        } else if self.unsaved_warning {
             grid.put_str(0, 0, "保存できません。終わると文章が消えます", Style::Normal);
             grid.put_str(1, 0, "q:捨てて終了 s:保存 Esc:戻る", Style::Normal);
         } else if self.command_bar {
