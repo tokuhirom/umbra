@@ -1,7 +1,11 @@
+use std::time::Duration;
+
 use umbra_ed::{Rect, SCREEN_HEIGHT, SCREEN_WIDTH};
+use umbra_hal::{Battery, Charge, Clock, Time};
 use umbra_ime::mock::MockDictionary;
 use umbra_ime::{Converter, LatticeConverter, LongestMatchConverter, State};
-use umbra_sim::{App, Effect, parse_script};
+use umbra_sim::{App, Effect, Meters, Status, parse_script};
+use umbra_sync::SyncState;
 
 type TestApp = App<LatticeConverter<MockDictionary>>;
 
@@ -234,4 +238,87 @@ fn search_prompt_stays_open_when_nothing_is_found() {
     press(&mut app, "<esc>");
     assert!(status(&app).starts_with("test.md "));
     assert_eq!(app.editor().text(), "本文");
+}
+
+/// 読んだ回数を数え、壊れたふりもできる計器。
+struct Gauge<T> {
+    value: Option<T>,
+    broken: bool,
+    reads: usize,
+}
+
+impl<T: Copy> Gauge<T> {
+    fn new(value: Option<T>) -> Self {
+        Self { value, broken: false, reads: 0 }
+    }
+
+    fn read(&mut self) -> Result<Option<T>, ()> {
+        self.reads += 1;
+        if self.broken { Err(()) } else { Ok(self.value) }
+    }
+}
+
+impl Battery for &mut Gauge<Charge> {
+    type Error = ();
+    fn charge(&mut self) -> Result<Option<Charge>, ()> {
+        self.read()
+    }
+}
+
+impl Clock for Gauge<Time> {
+    type Error = ();
+    fn now(&mut self) -> Result<Option<Time>, ()> {
+        self.read()
+    }
+}
+
+#[test]
+fn long_names_do_not_push_out_the_status() {
+    let name = format!("{}.md", "長い名前".repeat(20));
+    let mut app = App::new(&name, "", LatticeConverter::new(MockDictionary));
+    let charge = |percent, charging| Some(Charge { percent, charging });
+    for (sync, battery, time, expected) in [
+        (SyncState::Unpaired, None, None, " あ 送--  --% --:--"),
+        (SyncState::Pending, charge(85, false), Some((21, 9)), " あ 未送  85% 21:09"),
+        (SyncState::Sending, charge(9, true), Some((0, 0)), " あ 送中  +9% 00:00"),
+        (SyncState::Done, charge(85, true), Some((9, 30)), " あ 送済 +85% 09:30"),
+        (SyncState::Failed, charge(100, true), Some((23, 59)), " あ 送× 100% 23:59"),
+    ] {
+        app.set_status(Status { sync, battery, time });
+        press(&mut app, "a<enter>");
+        let status = status(&app);
+        assert!(
+            status.starts_with("長い名前長い名前長い*") && status.ends_with(expected),
+            "{status}"
+        );
+    }
+}
+
+#[test]
+fn the_clock_and_battery_redraw_once_a_minute() {
+    let mut app = app("");
+    let mut battery = Gauge::new(Some(Charge { percent: 50, charging: false }));
+    let mut meters = Meters::new(&mut battery, Gauge::<Time>::new(None));
+    let mut redraws = 0;
+    // 時計が合っていない間も、電池は 1 分ごとに読む
+    for second in 0..120 {
+        redraws += usize::from(meters.update(&mut app, Duration::from_secs(second)));
+    }
+    assert_eq!(redraws, 1);
+    app.refresh();
+    assert!(status(&app).ends_with("50% --:--"));
+    for second in 120..300 {
+        meters.clock_mut().value = Some(Time { unix: second, utc_offset_minutes: 540 });
+        redraws += usize::from(meters.update(&mut app, Duration::from_secs(second)));
+        // 描き直すのは最上部だけ
+        assert!(app.refresh().iter().all(|r| r.y < EDITOR_TOP));
+    }
+    assert!(status(&app).ends_with("50% 09:04"));
+    assert_eq!(redraws, 4);
+    // 読めなくなったら、止まった時刻を出し続けない
+    meters.clock_mut().broken = true;
+    assert!(meters.update(&mut app, Duration::from_secs(300)));
+    app.refresh();
+    assert!(status(&app).ends_with("--:--"));
+    assert_eq!(battery.reads, 6);
 }

@@ -100,4 +100,14 @@ impl Storage for MemoryStorage {
         self.put(path, data.concat());
         Ok(())
     }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<bool, Broken> {
+        self.check()?;
+        if self.files.contains_key(to) {
+            return Ok(false);
+        }
+        let file = self.files.remove(from).ok_or(Broken)?;
+        self.files.insert(to.into(), file);
+        Ok(true)
+    }
 }

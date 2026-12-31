@@ -117,6 +117,11 @@ impl GapBuffer {
         })
     }
 
+    /// `pos` を含む行 (改行から改行まで) の先頭。`from` より前にあるときは `from`。
+    pub fn line_start(&self, from: usize, pos: usize) -> usize {
+        (from..pos).rev().find(|&i| self.byte(i) == b'\n').map_or(from, |i| i + 1)
+    }
+
     /// 全体を前後 2 つの断片で返す。連結せずにファイルへ書き出せる。
     pub fn as_slices(&self) -> (&[u8], &[u8]) {
         (&self.data[..self.gap_start], &self.data[self.gap_end..])

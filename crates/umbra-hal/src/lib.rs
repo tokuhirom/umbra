@@ -80,6 +80,10 @@ pub trait Storage {
     /// 内容を丸ごと置き換え、カードに書き終えてから戻る。ファイルや途中のフォルダがなければ作る。
     /// 途中で電源が落ちても元の内容か新しい内容のどちらかが残ること。
     fn replace(&mut self, path: &str, data: &[&[u8]]) -> Result<(), Self::Error>;
+
+    /// ファイルを移す。`to` がすでにあれば、触らずに偽を返す。途中のフォルダがなければ作る。
+    /// 途中で電源が落ちても、`from` か `to` の少なくとも一方に全文が残ること。
+    fn rename(&mut self, from: &str, to: &str) -> Result<bool, Self::Error>;
 }
 
 /// フォルダを持たない保管場所のための [`Storage::list`]。`paths` は並べ替えてあること。
@@ -112,15 +116,68 @@ pub trait BleLink {
     /// 1 回の書き込みで送れる最大バイト数 (ATT MTU - 3)。
     fn max_write_len(&self) -> usize;
 
+    /// いま書き込めるか。前の書き込みが詰まっていれば偽。
+    fn can_write(&mut self) -> bool;
+
     fn write(&mut self, data: &[u8]) -> Result<(), Self::Error>;
 
     /// 届いている通知を 1 つ読み、そのバイト数を返す。
     fn poll_notification(&mut self, buf: &mut [u8]) -> Result<Option<usize>, Self::Error>;
 }
 
+/// 電池の状態。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Charge {
+    /// 残量 (0〜100)。
+    pub percent: u8,
+    pub charging: bool,
+}
+
 pub trait Battery {
     type Error;
 
-    /// 電池残量 (0〜100)。
-    fn percent(&mut self) -> Result<u8, Self::Error>;
+    /// 電池が入っていないか、まだ分からなければ `None`。
+    fn charge(&mut self) -> Result<Option<Charge>, Self::Error>;
+}
+
+/// 時刻と、その場所の時差。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Time {
+    /// UNIX 時刻 (秒)。
+    pub unix: u64,
+    /// UTC より進んでいる分数。日本なら 540。
+    pub utc_offset_minutes: i16,
+}
+
+impl Time {
+    /// その場所での時と分。
+    pub fn hour_minute(&self) -> (u8, u8) {
+        const DAY: i64 = 24 * 60;
+        // 1 日の範囲に収めてから足すので、桁あふれしない
+        let utc = (self.unix / 60 % DAY as u64) as i64;
+        let local = (utc + i64::from(self.utc_offset_minutes)).rem_euclid(DAY);
+        ((local / 60) as u8, (local % 60) as u8)
+    }
+}
+
+pub trait Clock {
+    type Error;
+
+    /// 時刻がまだ合っていなければ `None`。
+    fn now(&mut self) -> Result<Option<Time>, Self::Error>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shows_the_time_of_the_place() {
+        let at = |unix, utc_offset_minutes| Time { unix, utc_offset_minutes }.hour_minute();
+        assert_eq!(at(0, 0), (0, 0));
+        assert_eq!(at(15 * 3600 - 1, 540), (23, 59));
+        assert_eq!(at(15 * 3600, 540), (0, 0));
+        assert_eq!(at(0, -210), (20, 30));
+        assert_eq!(at(u64::MAX, i16::MAX), (1, 7));
+    }
 }

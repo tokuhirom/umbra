@@ -2,6 +2,7 @@
 
 use std::io::{self, Read, Write};
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
 use umbra_ed::{COLS, Cell, Grid, Style};
 use umbra_hal::{Key, KeyEvent};
@@ -18,11 +19,13 @@ pub fn run(mut session: Session) -> Result<(), String> {
 }
 
 fn run_raw(session: &mut Session) -> io::Result<()> {
-    let dirty = session.app().refresh();
-    let mut status = session.describe(&dirty);
+    session.tick();
+    let update = session.refresh();
+    let mut status = session.describe(&update);
     loop {
         let app = session.app();
-        let mut out = format!("\x1b[H{}\r\n{status}\x1b[K", draw(app, "\r\n", true));
+        let mut out =
+            format!("\x1b[H{}\r\n{status}、電池などは仮の値\x1b[K", draw(app, "\r\n", true));
         let screen = app.screen();
         // 1 始まり。本文はステータス行と罫線の下
         let prompt = screen.status.caret().map(|(_, col)| (1, col));
@@ -35,19 +38,22 @@ fn run_raw(session: &mut Session) -> io::Result<()> {
         io::stdout().write_all(out.as_bytes())?;
         io::stdout().flush()?;
 
-        loop {
-            match read_input()? {
+        let start = loop {
+            let input = read_input()?;
+            let start = Instant::now();
+            match input {
                 Input::Key(event) if session.handle(event) => return Ok(()),
-                Input::Key(_) => break,
+                Input::Key(_) => break start,
                 Input::Interrupt => return Ok(()),
                 Input::None => {}
             }
             if session.tick() {
-                break;
+                break start;
             }
-        }
-        let dirty = session.app().refresh();
-        status = session.describe(&dirty);
+        };
+        let update = session.refresh();
+        status = session.describe(&update);
+        update.wait(start);
     }
 }
 

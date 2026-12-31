@@ -13,3 +13,4 @@ umbra-ed.workspace = true
 umbra-files.workspace = true
 umbra-hal.workspace = true
 umbra-ime.workspace = true
+umbra-sync.workspace = true

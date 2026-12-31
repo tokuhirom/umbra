@@ -3,12 +3,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use umbra_ed::{COLS, DOCK_ROWS, Editor, Found, Grid, Rect, Screen, Style, char_cells};
-use umbra_files::{MAX_LEN, Picked, Picker, file_name, parent};
+use umbra_files::{Finder, Found as FoundFile, MAX_LEN, Picked, Picker, file_name, parent, stem};
 use umbra_hal::{Key, KeyEvent};
 use umbra_ime::{Converter, Ime, Mode, State};
 
-use crate::Keymap;
 use crate::prompt::{Prompt, PromptKind};
+use crate::{Keymap, Status};
 
 /// アプリの外側で実行する処理。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +28,20 @@ pub enum Effect {
         dir: String,
         name: String,
     },
+    /// 保存してから、保管フォルダ全体から探す。
+    FindAll(String),
+    /// 保存してからファイルを開き、最初に見つかる場所に移る。
+    OpenFound {
+        path: String,
+        query: String,
+    },
+    /// ファイルの名前を変える。
+    Rename {
+        path: String,
+        name: String,
+    },
+    /// ファイルをゴミ箱に移す。
+    Trash(String),
     /// ユーザー辞書に登録する。
     AddWord {
         reading: String,
@@ -56,11 +70,16 @@ pub struct App<C> {
     prompt: Option<Prompt>,
     search: Option<Search>,
     picker: Option<Picker>,
+    /// 保管フォルダ全体の検索。一覧の上に重ねて出す。
+    finder: Option<Finder>,
+    /// 消してよいかを尋ねているファイル。
+    trashing: Option<String>,
     last_query: String,
     /// ドックに出す一時的なメッセージ。次のキーで消える。
     notice: Option<String>,
     /// 保存できずに終われなかった。
     unsaved_warning: bool,
+    status: Status,
     shown: Screen,
 }
 
@@ -78,9 +97,12 @@ impl<C: Converter> App<C> {
             prompt: None,
             search: None,
             picker: None,
+            finder: None,
+            trashing: None,
             last_query: String::new(),
             notice: None,
             unsaved_warning: false,
+            status: Status::default(),
             shown: Screen::default(),
         }
     }
@@ -112,6 +134,15 @@ impl<C: Converter> App<C> {
         &self.shown
     }
 
+    /// 最上部に出している同期、電池、時計。
+    pub fn status(&self) -> Status {
+        self.status
+    }
+
+    pub fn set_status(&mut self, status: Status) {
+        self.status = status;
+    }
+
     pub fn picker(&self) -> Option<&Picker> {
         self.picker.as_ref()
     }
@@ -134,15 +165,42 @@ impl<C: Converter> App<C> {
         self.path = path.into();
     }
 
+    /// 開いていたファイルがなくなったので、名前のない空の文章にする。
+    pub fn clear(&mut self) {
+        let _ = self.editor.load(0, |_| Ok::<_, ()>(()));
+        self.path.clear();
+    }
+
     /// 本文を `path` のものに入れ替え終えた。IME の状態は残る。
     pub fn mark_opened(&mut self, path: &str) {
         self.path = path.into();
         self.prompt = None;
         self.search = None;
         self.picker = None;
+        self.finder = None;
+    }
+
+    /// 保管フォルダ全体から探し始める。[`Finder::step`] を呼んで進める。
+    pub fn find_all(&mut self, query: &str) {
+        self.prompt = None;
+        self.finder = Some(Finder::new(query));
+    }
+
+    pub fn finder(&self) -> Option<&Finder> {
+        self.finder.as_ref()
+    }
+
+    pub fn finder_mut(&mut self) -> Option<&mut Finder> {
+        self.finder.as_mut()
+    }
+
+    /// 本文の先頭から探し、最初の場所に移る。
+    pub fn find_first(&mut self, query: &str) {
+        self.find_from(query.into(), 0);
     }
 
     pub fn show_files(&mut self, picker: Picker) {
+        self.prompt = None;
         self.picker = Some(picker);
     }
 
@@ -157,7 +215,22 @@ impl<C: Converter> App<C> {
         if self.command_bar {
             return self.handle_command(event.key);
         }
+        if let Some(path) = self.trashing.take() {
+            return (event.key == Key::Char('y')).then_some(Effect::Trash(path));
+        }
         if self.search.is_some() && self.handle_search(event.key) {
+            return None;
+        }
+        if self.prompt.is_none()
+            && let Some(finder) = &mut self.finder
+        {
+            match finder.handle(event)? {
+                FoundFile::File(path) => {
+                    let query = finder.query().into();
+                    return Some(Effect::OpenFound { path, query });
+                }
+                FoundFile::Close => self.finder = None,
+            }
             return None;
         }
         if self.prompt.is_none() && self.picker.is_some() {
@@ -228,9 +301,20 @@ impl<C: Converter> App<C> {
                     let query = core::mem::take(&mut prompt.text);
                     self.start_search(query);
                 }
+                PromptKind::FindAll => {
+                    let query = core::mem::take(&mut prompt.text);
+                    let query = if query.is_empty() { self.last_query.clone() } else { query };
+                    if !query.is_empty() {
+                        self.last_query.clone_from(&query);
+                        return Some(Effect::FindAll(query));
+                    }
+                }
                 // 作れなければ打ち直せるように、開いたままにする
                 PromptKind::NewFile { dir } => {
                     return Some(Effect::Create { dir: dir.clone(), name: prompt.text.clone() });
+                }
+                PromptKind::Rename { path } => {
+                    return Some(Effect::Rename { path: path.clone(), name: prompt.text.clone() });
                 }
                 PromptKind::Word if prompt.text.is_empty() => {
                     self.prompt = None;
@@ -264,6 +348,13 @@ impl<C: Converter> App<C> {
                 let dir = picker.dir().into();
                 self.prompt = Some(Prompt::new(PromptKind::NewFile { dir }));
             }
+            Picked::FindAll => self.prompt = Some(Prompt::new(PromptKind::FindAll)),
+            Picked::Rename(path) => {
+                let text = stem(&path).into();
+                self.prompt = Some(Prompt { kind: PromptKind::Rename { path }, text });
+            }
+            Picked::Trash(path) => self.trashing = Some(path),
+            Picked::NotFile => self.notify("フォルダは消せず、名前も変えられません"),
         }
         None
     }
@@ -275,8 +366,12 @@ impl<C: Converter> App<C> {
             return;
         }
         self.last_query.clone_from(&query);
+        self.find_from(query, self.editor.cursor());
+    }
+
+    fn find_from(&mut self, query: String, from: usize) {
         let origin = self.editor.cursor();
-        match self.editor.find(&query, origin, false) {
+        match self.editor.find(&query, from, false) {
             Some(found) => {
                 self.prompt = None;
                 self.search = Some(Search { query, found, origin });
@@ -341,9 +436,10 @@ impl<C: Converter> App<C> {
     /// 画面を組み立て直し、前回から変わった矩形を返す。
     pub fn refresh(&mut self) -> Vec<Rect> {
         let mut screen = Screen::default();
-        match &mut self.picker {
-            Some(picker) => picker.render(&mut screen.editor),
-            None => self.editor.render(&mut screen.editor),
+        match (&mut self.finder, &mut self.picker) {
+            (Some(finder), _) => finder.render(&mut screen.editor),
+            (None, Some(picker)) => picker.render(&mut screen.editor),
+            (None, None) => self.editor.render(&mut screen.editor),
         }
         self.draw_status(&mut screen.status);
         if self.prompt.is_some() {
@@ -361,13 +457,15 @@ impl<C: Converter> App<C> {
             Mode::Hiragana => "あ",
             Mode::Direct => "A",
         };
-        // BLE と電池は実機がないので値なしの表示
-        let right = format!(" {mode} BT:- --%");
+        let right = format!(" {mode} {}", self.status.text());
         let left = COLS - width(&right);
         if let Some(prompt) = &self.prompt {
             let col = grid.put_str(0, 0, prompt.kind.label(), Style::Normal);
             let col = grid.put_str(0, col, tail(&prompt.text, left - col), Style::Normal);
             grid.set_caret(0, col);
+        } else if let Some(finder) = &self.finder {
+            let col = grid.put_str(0, 0, "全検索: ", Style::Normal);
+            grid.put_str(0, col, head(finder.query(), left - col), Style::Normal);
         } else if let Some(picker) = &self.picker {
             let col = grid.put_str(0, 0, "ファイル: ", Style::Normal);
             grid.put_str(0, col, tail(picker.dir(), left - col), Style::Normal);
@@ -386,7 +484,11 @@ impl<C: Converter> App<C> {
             grid.put_str(1, 0, "q:捨てて終了 s:保存 Esc:戻る", Style::Normal);
         } else if self.command_bar {
             grid.put_str(0, 0, "s:保存 o:ファイル n:新規 f:検索 w:単語", Style::Normal);
-            grid.put_str(1, 0, "u:元に戻す r:やり直す q:終了 Esc:戻る", Style::Normal);
+            grid.put_str(1, 0, "u:取消 r:やり直す y:同期 q:終了 Esc:戻る", Style::Normal);
+        } else if let Some(path) = &self.trashing {
+            let name = head(file_name(path), COLS - width("「」を消しますか?"));
+            grid.put_str(0, 0, &format!("「{name}」を消しますか?"), Style::Normal);
+            grid.put_str(1, 0, "y:消す (.trash に移す) Esc:やめる", Style::Normal);
         } else if let Some(notice) = &self.notice {
             grid.put_str(0, 0, notice, Style::Normal);
         } else if self.ime.state() == State::Converting {
@@ -416,6 +518,9 @@ impl<C: Converter> App<C> {
                 let place = if dir.is_empty() { "" } else { " フォルダ: " };
                 let hint = if prompt.text.is_empty() { "空なら「無題」" } else { "" };
                 grid.put_str(1, 0, &format!("{hint}{place}{dir}"), Style::Normal);
+            } else if let PromptKind::Rename { path } = &prompt.kind {
+                grid.put_str(0, 0, "Enter:変える Esc:やめる", Style::Normal);
+                grid.put_str(1, 0, &format!("今の名前: {}", file_name(path)), Style::Normal);
             } else if prompt.text.is_empty() && !self.last_query.is_empty() {
                 let line = format!("Enter:前と同じ語 {}", self.last_query);
                 grid.put_str(0, 0, &line, Style::Normal);
@@ -423,6 +528,8 @@ impl<C: Converter> App<C> {
             } else {
                 grid.put_str(0, 0, "Enter:探す Esc:やめる", Style::Normal);
             }
+        } else if let Some(finder) = &self.finder {
+            finder.render_help(grid);
         } else if let Some(picker) = &self.picker {
             picker.render_help(grid);
         } else {

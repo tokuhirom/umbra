@@ -19,5 +19,23 @@ jobs:
       - run: cargo +stable fmt --all --check
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo +stable test --workspace --locked
-      - run: cargo +stable check --locked --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-files -p umbra-app
+        env:
+          UMBRA_TRACES: ${{ runner.temp }}/traces.txt
+      # Android 側の実装が、Rust のテストで起きたのと同じやりとりを再生する
+      - run: ./gradlew --no-daemon :gate:test
+        working-directory: android
+        env:
+          UMBRA_TRACES: ${{ runner.temp }}/traces.txt
+      - run: cargo +stable check --locked --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-files -p umbra-app -p umbra-gate
       - run: cargo +stable check --locked --target wasm32-unknown-unknown -p umbra-web
+
+  # 本物の辞書で変換し、作業メモリと実機での時間の見積もりが上限を超えないことを確かめる
+  convert:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal
+      - run: tools/build-dict.sh target/dict 2000000:512
+      - run: cargo +stable test --release --locked -p umbra-heap-test --test convert -- --ignored --nocapture
+        env:
+          UMBRA_DICT: ${{ github.workspace }}/target/dict/2000000-512.umd

@@ -1,0 +1,30 @@
+package umbra.gate
+
+import java.io.IOException
+
+/** ファイルの置き場所。パスは `/` で区切る。どの操作も、できなければ [IOException] を投げる。 */
+interface Files {
+    /** ファイルがなければ `null`。 */
+    @Throws(IOException::class)
+    fun read(path: String): ByteArray?
+
+    /**
+     * 丸ごと置き換える。ファイルや途中のフォルダがなければ作る。
+     *
+     * 書き終えてから戻る。アプリだけが使う場所では、途中で止まっても、元の内容か新しい内容のどちらかが残ること。
+     * Vault では、新しい内容の途中までになってもよい。[Gate] が後で書き直す。
+     */
+    @Throws(IOException::class)
+    fun replace(path: String, data: ByteArray)
+
+    @Throws(IOException::class)
+    fun append(path: String, data: ByteArray)
+
+    /**
+     * ファイルを移す。[to] にはまだ何もないこと。途中のフォルダがなければ作る。
+     *
+     * 途中で止まると両方に残ってもよいが、[to] に全文を書き終えるまで [from] を消さないこと。
+     */
+    @Throws(IOException::class)
+    fun move(from: String, to: String)
+}

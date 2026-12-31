@@ -3,10 +3,13 @@ use alloc::format;
 use alloc::string::String;
 use core::time::Duration;
 
-use umbra_files::{CreateError, NameError, OpenError, Shelf, append_line, read_lines};
-use umbra_hal::{KeyEvent, Storage};
-use umbra_ime::Converter;
+use umbra_files::{
+    CreateError, NameError, OpenError, Picker, Shelf, append_line, parent, read_lines,
+};
+use umbra_hal::{BleLink, KeyEvent, Storage, Time};
+use umbra_ime::{Converter, State};
 
+use crate::outgoing::{Outgoing, Tracked};
 use crate::{App, Effect};
 
 /// 変換の学習とユーザー辞書 (ADR 0017)。どちらもタブ区切りのテキスト。
@@ -16,16 +19,19 @@ const WORDS_PATH: &str = ".umbra/words.tsv";
 /// 書き換えてから自動で保存するまでの時間。電源が切れたときに失う長さの上限になる。
 pub const AUTOSAVE_AFTER: Duration = Duration::from_secs(5);
 
-/// アプリに保管フォルダをつなぎ、保存と切り替えを行う。
+/// アプリに保管フォルダをつなぎ、保存と切り替え、同期を行う。
 ///
 /// 書き換えた本文は、保存できるまで手放さない。
 pub struct Desk<C, S> {
     pub app: App<C>,
-    shelf: Shelf<S>,
+    shelf: Shelf<Tracked<S>>,
     /// 保存していない変更に気付いた時刻。
     modified_at: Option<Duration>,
     /// 学習を保存するか。ファイルを 1 つだけ開いたときは、そのフォルダに余計なものを作らない。
     keep_learned: bool,
+    outgoing: Outgoing,
+    /// 相手とつなぐ手段があるか。
+    can_link: bool,
 }
 
 impl<C: Converter, S: Storage> Desk<C, S> {
@@ -55,10 +61,16 @@ impl<C: Converter, S: Storage> Desk<C, S> {
         Self::with_storage(storage, converter, false)
     }
 
-    fn with_storage(storage: S, converter: C, keep_learned: bool) -> Self {
-        let app = App::new("", "", converter);
-        let shelf = Shelf::new(storage);
-        let mut desk = Self { app, shelf, modified_at: None, keep_learned };
+    /// `whole` なら、保管フォルダ全体を扱う。`.umbra/` に学習と未送信の一覧を置く。
+    fn with_storage(storage: S, converter: C, whole: bool) -> Self {
+        let mut desk = Self {
+            app: App::new("", "", converter),
+            shelf: Shelf::new(Tracked::new(storage, whole)),
+            modified_at: None,
+            keep_learned: whole,
+            outgoing: Outgoing::default(),
+            can_link: false,
+        };
         desk.load_learned();
         desk.load_words();
         desk
@@ -141,14 +153,82 @@ impl<C: Converter, S: Storage> Desk<C, S> {
     }
 
     pub fn storage(&mut self) -> &mut S {
-        self.shelf.storage()
+        &mut self.shelf.storage().storage
+    }
+
+    /// 相手とつなぐ手段があると知らせる。以後、同期の操作を受け付け、最上部に状態を出す。
+    ///
+    /// ファイルを 1 つだけ開いているときは、未送信の一覧を作らないので同期できない。
+    pub fn enable_sync(&mut self) {
+        self.can_link = self.shelf.storage().is_enabled();
+        self.show_sync();
+    }
+
+    /// 相手とつないでほしいか。真の間につなぎ、[`Desk::pump`] を呼び続ける。偽になったら切断する。
+    pub fn wants_link(&self) -> bool {
+        self.outgoing.is_active()
+    }
+
+    /// つながっている間、繰り返し呼ぶ。待たずに戻る。`now` は [`Desk::tick`] と同じ。
+    pub fn pump<L: BleLink>(&mut self, now: Duration, link: &mut L) {
+        self.outgoing.pump(now, self.shelf.storage(), link);
+        self.show_sync();
+    }
+
+    /// つながらなかったか、途中で切れた。
+    pub fn link_lost(&mut self) {
+        self.outgoing.lost();
+        self.show_sync();
+    }
+
+    /// 最後の同期が失敗したか。送るものがなければ、失敗しても最上部は「送済」のまま。
+    pub fn sync_failed(&self) -> bool {
+        self.outgoing.failed
+    }
+
+    /// 相手から受け取った時刻。1 回だけ返す。すぐに時計を合わせること。
+    pub fn take_time(&mut self) -> Option<Time> {
+        self.outgoing.time.take()
+    }
+
+    fn start_sync(&mut self) {
+        if !self.can_link {
+            self.app.notify("ここでは同期できません");
+        } else if self.wants_link() {
+            self.app.notify("同期しています");
+        } else if self.save() {
+            self.outgoing.start();
+            self.app.notify("スマホを探しています");
+        }
+    }
+
+    fn show_sync(&mut self) {
+        if !self.can_link {
+            return;
+        }
+        let modified = self.app.editor().is_modified();
+        let mut status = self.app.status();
+        status.sync = self.outgoing.state(self.shelf.storage(), modified);
+        self.app.set_status(status);
+        // 変換の候補を隠さないよう、打ち終わるまで待つ
+        if self.app.ime().state() == State::Idle
+            && let Some(report) = self.outgoing.report.take()
+        {
+            self.app.notify(report);
+        }
     }
 
     /// 終了するなら真を返す。
     pub fn handle(&mut self, event: KeyEvent) -> bool {
+        let quit = self.handle_key(event);
+        self.show_sync();
+        quit
+    }
+
+    fn handle_key(&mut self, event: KeyEvent) -> bool {
         match self.app.handle(event) {
             None => {}
-            Some(Effect::Sync) => self.app.notify("同期はまだ使えません"),
+            Some(Effect::Sync) => self.start_sync(),
             Some(Effect::Save) => {
                 if self.save() && self.app.notice().is_none() {
                     self.app.notify("保存しました");
@@ -165,14 +245,51 @@ impl<C: Converter, S: Storage> Desk<C, S> {
             Some(Effect::List(dir)) => self.list(&dir),
             Some(Effect::Open(path)) => self.switch(&path),
             Some(Effect::Create { dir, name }) => self.create(&dir, &name),
+            Some(Effect::FindAll(query)) => {
+                // 保存できなくても、ほかのファイルは探せる
+                self.save();
+                self.app.find_all(&query);
+            }
+            Some(Effect::OpenFound { path, query }) => {
+                if path == self.shelf.path() {
+                    self.app.mark_opened(&path);
+                } else {
+                    self.switch(&path);
+                }
+                if self.shelf.path() == path && self.app.finder().is_none() {
+                    self.app.find_first(&query);
+                }
+            }
+            Some(Effect::Rename { path, name }) => self.rename(&path, &name),
+            Some(Effect::Trash(path)) => self.trash(&path),
             Some(Effect::AddWord { reading, surface }) => self.add_word(&reading, &surface),
             Some(Effect::OpenWords) => self.open_words(),
         }
         false
     }
 
-    /// 打っていない間も、ときどき呼ぶ。`now` は任意の起点からの時間。保存を試みたら真を返す。
+    /// 保管フォルダ全体から探している途中か。真の間は [`Desk::tick`] を続けて呼ぶと早く終わる。
+    pub fn is_searching(&self) -> bool {
+        self.app.finder().is_some_and(|finder| !finder.is_done())
+    }
+
+    /// 打っていない間も、ときどき呼ぶ。`now` は任意の起点からの時間。画面が変わりうるなら真を返す。
     pub fn tick(&mut self, now: Duration) -> bool {
+        let searching = self.search();
+        self.autosave(now) || searching
+    }
+
+    /// 全体の検索を少し進める。
+    pub fn search(&mut self) -> bool {
+        let searching = self.is_searching();
+        if let Some(finder) = self.app.finder_mut() {
+            finder.step(self.shelf.storage());
+        }
+        searching
+    }
+
+    /// 保存を試みたら真を返す。
+    fn autosave(&mut self, now: Duration) -> bool {
         if !self.app.editor().is_modified() {
             self.modified_at = None;
             return false;
@@ -184,6 +301,7 @@ impl<C: Converter, S: Storage> Desk<C, S> {
         // 失敗しても、また同じだけ待ってから試す
         self.modified_at = None;
         self.save();
+        self.show_sync();
         true
     }
 
@@ -246,17 +364,65 @@ impl<C: Converter, S: Storage> Desk<C, S> {
         }
         match self.shelf.create(dir, name) {
             Ok(path) => self.switch(&path),
-            Err(CreateError::Exists) => self.app.notify("同じ名前のファイルがあります"),
-            Err(CreateError::Name(NameError::Forbidden(c))) => {
-                self.app.notify(&format!("名前に使えない文字です: {c}"));
-            }
-            Err(CreateError::Name(NameError::LeadingDot)) => {
-                self.app.notify("「.」で始まる名前は使えません");
-            }
-            Err(CreateError::Name(NameError::TooLong)) => self.app.notify("名前が長すぎます"),
-            Err(CreateError::Storage(_)) => self.app.notify("ファイルを作れません"),
+            Err(e) => self.app.notify(&name_error(&e, "ファイルを作れません")),
         }
     }
+
+    fn rename(&mut self, path: &str, name: &str) {
+        if !self.save() {
+            return;
+        }
+        match self.shelf.rename(path, name) {
+            Ok(path) => {
+                self.app.mark_saved(self.shelf.path());
+                self.relist(&path);
+            }
+            // 打ち直せるように、入力欄を開いたままにする
+            Err(e) => self.app.notify(&name_error(&e, "名前を変えられません")),
+        }
+    }
+
+    fn trash(&mut self, path: &str) {
+        if !self.save() {
+            return;
+        }
+        let next = self.app.picker().and_then(Picker::neighbor);
+        let open = self.shelf.path() == path;
+        if self.shelf.trash(path).is_err() {
+            return self.app.notify("消せません");
+        }
+        if open {
+            self.app.clear();
+        }
+        self.relist(&next.unwrap_or_else(|| path.into()));
+        if self.app.notice().is_none() {
+            self.app.notify("ゴミ箱 (.trash) に移しました");
+        }
+    }
+
+    /// 一覧を出し直し、`path` を選んだ状態にする。
+    fn relist(&mut self, path: &str) {
+        match self.shelf.list(parent(path), path) {
+            Ok(picker) => self.app.show_files(picker),
+            Err(_) => {
+                self.app.mark_opened(self.shelf.path());
+                self.app.notify("一覧を読めません");
+            }
+        }
+    }
+}
+
+fn name_error<E>(error: &CreateError<E>, storage: &str) -> String {
+    match error {
+        CreateError::Exists => "同じ名前のファイルがあります",
+        CreateError::Name(NameError::Forbidden(c)) => {
+            return format!("名前に使えない文字です: {c}");
+        }
+        CreateError::Name(NameError::LeadingDot) => "「.」で始まる名前は使えません",
+        CreateError::Name(NameError::TooLong) => "名前が長すぎます",
+        CreateError::Storage(_) => storage,
+    }
+    .into()
 }
 
 fn open_error<E>(error: &OpenError<E>) -> String {

@@ -6,14 +6,16 @@
 
 extern crate alloc;
 
+mod finder;
 mod lines;
 mod memory;
 mod name;
 mod picker;
 mod shelf;
 
+pub use finder::{Finder, Found, Hit};
 pub use lines::{append_line, read_lines};
 pub use memory::MemoryStorage;
-pub use name::{NameError, file_name, join, parent};
+pub use name::{NameError, file_name, join, parent, stem};
 pub use picker::{Entry, Picked, Picker};
 pub use shelf::{CreateError, MAX_LEN, OpenError, Shelf};

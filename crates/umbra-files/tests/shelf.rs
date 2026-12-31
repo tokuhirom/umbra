@@ -159,6 +159,42 @@ fn checks_new_names() {
 }
 
 #[test]
+fn renames_the_open_file_and_keeps_saving_to_it() {
+    let mut shelf = shelf(&[("日記/a.txt", "あ"), ("日記/b.md", "い")]);
+    let mut editor = Editor::new("");
+    shelf.open("日記/a.txt", &mut editor).unwrap();
+    assert_eq!(shelf.rename("日記/a.txt", "夏").as_deref(), Ok("日記/夏.txt"));
+    assert_eq!(shelf.path(), "日記/夏.txt");
+    editor.insert("海");
+    shelf.save(editor.buffer()).unwrap();
+    assert_eq!(text(&mut shelf, "日記/夏.txt"), "海あ");
+    assert_eq!(shelf.rename("日記/夏.txt", "").as_deref(), Ok("日記/夏.txt"));
+    assert_eq!(shelf.rename("日記/夏.txt", "秋.md").as_deref(), Ok("日記/秋.md"));
+
+    for name in ["b", "秋.MD"] {
+        assert_eq!(shelf.rename("日記/秋.md", name), Err(CreateError::Exists), "{name}");
+    }
+    assert!(matches!(shelf.rename("日記/秋.md", "x/y"), Err(CreateError::Name(_))));
+    shelf.storage().broken = true;
+    assert!(matches!(shelf.rename("日記/秋.md", "c"), Err(CreateError::Storage(_))));
+    assert_eq!(shelf.path(), "日記/秋.md");
+}
+
+#[test]
+fn trashed_files_are_kept_apart() {
+    let mut shelf = shelf(&[("日記/a.md", "一")]);
+    let mut editor = Editor::new("");
+    shelf.open("日記/a.md", &mut editor).unwrap();
+    shelf.trash("日記/a.md").unwrap();
+    assert_eq!(shelf.path(), "");
+    shelf.storage().put("日記/a.md", "二");
+    shelf.trash("日記/a.md").unwrap();
+    assert_eq!(text(&mut shelf, ".trash/日記/a.md"), "一");
+    assert_eq!(text(&mut shelf, ".trash/日記/a 2.md"), "二");
+    assert!(shelf.trash("日記/a.md").is_err());
+}
+
+#[test]
 fn resumes_the_last_file_at_the_cursor() {
     let mut s = shelf(&[("a.md", "あいう"), ("b.md", "かきく")]);
     let mut ed = Editor::new("");

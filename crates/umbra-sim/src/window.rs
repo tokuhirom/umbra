@@ -14,34 +14,38 @@ use crate::session::Session;
 
 const WIDTH: usize = SCREEN_WIDTH as usize;
 const HEIGHT: usize = SCREEN_HEIGHT as usize;
+const TITLE: &str = "Umbra (電池などは仮の値)";
 
 pub fn run(mut session: Session, scale: Scale) -> Result<(), String> {
     let options = WindowOptions { scale, ..WindowOptions::default() };
-    let mut window = Window::new("Umbra", WIDTH, HEIGHT, options)
+    let mut window = Window::new(TITLE, WIDTH, HEIGHT, options)
         .map_err(|e| format!("ウィンドウを開けません: {e}"))?;
     window.set_target_fps(60);
     let keys = Keys::default();
     window.set_input_callback(Box::new(keys.clone()));
 
-    session.app().refresh();
+    session.tick();
+    let update = session.refresh();
     let mut frame = Frame::new(session.app().screen());
-    window.set_title(&format!("Umbra - {}", session.describe(&[])));
+    window.set_title(&format!("{TITLE} - {}", session.describe(&update)));
 
     while window.is_open() {
+        let start = Instant::now();
+        let mut pressed = false;
+        // 実機と同じく、溜まったキーをすべて処理してから 1 回だけ描く。
         // 借用したまま処理すると、次の入力を受け取れない
         while let Some(event) = keys.next() {
-            let start = Instant::now();
             if session.handle(event) {
                 return session.close();
             }
-            let dirty = session.app().refresh();
-            frame.paint(session.app().screen(), &dirty);
-            let ms = start.elapsed().as_secs_f64() * 1000.0;
-            window.set_title(&format!("Umbra - {}、{ms:.1} ms", session.describe(&dirty)));
+            pressed = true;
         }
-        if session.tick() {
-            let dirty = session.app().refresh();
-            frame.paint(session.app().screen(), &dirty);
+        if session.tick() || pressed {
+            let update = session.refresh();
+            frame.paint(session.app().screen(), &update.dirty);
+            let ms = start.elapsed().as_secs_f64() * 1000.0;
+            window.set_title(&format!("{TITLE} - {}、PC {ms:.1} ms", session.describe(&update)));
+            update.wait(start);
         }
         window.update_with_buffer(frame.pixels(), WIDTH, HEIGHT).map_err(|e| e.to_string())?;
     }
