@@ -5,7 +5,7 @@
 
 - 日本語入力を内蔵する。小さなマイコンのメモリに収まる辞書で、連文節変換をする。
 - 書くことに絞る。ゲームやアプリの実行環境は作らない。
-- 書いた原稿は、BLE で Android の Obsidian に送る。
+- 書いた原稿は、BLE で Android のフォルダに送る。
 
 <img src="docs/images/screen.png" width="320" alt="Umbra の画面。本文の下で「静かな場所で文章を書く」を変換している">
 
@@ -113,16 +113,18 @@ $ cargo run --release -p umbra-sim -- --dict target/dict/2000000-512.umd ~/notes
 右側に、入力モード、同期、電池、時計が並びます。同期は `送--` (未設定)、`未送`、`送中`、`送済`、`送×` (失敗) で、電池の `+` は
 充電中です。シミュレータの電池は仮の値です。同期も、下の手順で `--link` を付けないかぎり仮の値です。
 
-## Android の Obsidian に送る
+## Android のフォルダに送る
 
-PicoCalc で書いた原稿を、Android 13 以降で動く[受信アプリ](android/app)が Obsidian の保管庫 (Vault) に保存します。
+PicoCalc で書いた原稿を、Android 13 以降で動く[受信アプリ](android/app)が、選んだフォルダに保存します。
+フォルダの中の原稿は、好きなアプリで開けます。
 PicoCalc からの送り方は[ファームウェアの手引き](docs/firmware.md#スマホと同期する)にあります。Bluetooth のある Linux の PC でも、
 次の手順でシミュレータから送れます。**どちらも、本物の機器では動作未検証です。**
 
 1. アプリを入れる。[Android の CI](https://github.com/tokuhirom/umbra/actions/workflows/android.yml) の実行結果にある
    `umbra-receiver` を展開した APK か、Android SDK のある PC で `cd android && ./gradlew :app:installDebug` を使う。
    CI の APK は署名が毎回変わるので、入れ替えるときは先に古いものをアンインストールする。
-2. 「受け取る」をオンにし、保管庫か、その中のフォルダを選ぶ。保管庫は、Obsidian で「デバイスのストレージ」に作ったもの。
+2. 「受け取る」をオンにし、保存先のフォルダを選ぶ。Obsidian で使うなら、「デバイスのストレージ」に作った保管庫か、
+   その中のフォルダを選ぶ。
 3. Bluetooth のある Linux の PC で、Bluetooth を止めてからシミュレータを動かし、`Esc` `y` を押す。
 
 ```console
@@ -137,7 +139,7 @@ $ sudo systemctl start bluetooth
 使えません。初めてつなぐときは、スマホにペアリングを許可するかを尋ねる画面か通知が出ます。
 
 スマホ側で書き換えた原稿は上書きせず、`memo (PicoCalc).md` のような別の名前で保存します。PicoCalc 側で消したものは
-保管庫の `.trash` に移しますが、スマホ側で書き換えていれば残します。
+保存先の `.trash` に移しますが、スマホ側で書き換えていれば残します。
 
 ## 仕組み
 

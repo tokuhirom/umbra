@@ -15,10 +15,10 @@ use crate::picker::{Entry, Picker};
 /// にしてある。
 pub const MAX_LEN: usize = 128 * 1024;
 const UNTITLED: &str = "無題.md";
-/// 最近開いたファイルとカーソルの位置。`.` で始まるので一覧にも Obsidian にも出ない。
+/// 最近開いたファイルとカーソルの位置。`.` で始まるので一覧に出ない。
 const RECENT_PATH: &str = ".umbra/recent";
 const MAX_RECENT: usize = 20;
-/// 消したファイルを移す場所。Obsidian の「Vault 内のゴミ箱」と同じ。
+/// 消したファイルを移す場所。Android 側の保存先でも同じ名前にする。
 const TRASH: &str = ".trash";
 /// 一覧に出す数と、名前の長さの合計 (バイト) の上限。RAM を使いすぎないようにする。
 const MAX_ENTRIES: usize = 1000;

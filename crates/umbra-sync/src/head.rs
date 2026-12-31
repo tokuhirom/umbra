@@ -11,7 +11,7 @@ pub const DELETED: Digest = [0; 32];
 /// 形式は digest(32) 件数(1) known(32×件数) path_len(2) path の順。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Head<'a> {
-    /// Vault のルートからの相対パス。区切りは `/`。
+    /// 保存先のフォルダからの相対パス。区切りは `/`。
     pub path: &'a str,
     /// 本文の SHA-256 か、[`DELETED`]。
     pub digest: Digest,
@@ -58,8 +58,8 @@ pub(crate) fn transfer_id(head: &[u8]) -> u64 {
 
 /// 受け取ってよいパスか。
 ///
-/// 保管フォルダの外と、`.` で始まる名前を断る。`.obsidian` に書けると、Obsidian の設定や
-/// プラグインを書き換えられてしまう。
+/// 保管フォルダの外と、`.` で始まる名前を断る。`.` で始まるフォルダには、ほかのアプリの設定や
+/// ゴミ箱がある。
 pub fn is_safe_path(path: &str) -> bool {
     !path.contains(|c: char| c == '\\' || c.is_control())
         && path.split('/').all(|name| !name.is_empty() && !name.starts_with('.'))
