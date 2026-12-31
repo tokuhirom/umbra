@@ -1,6 +1,7 @@
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use umbra_hal::{Stat, Storage};
 
@@ -11,6 +12,10 @@ pub struct MemoryStorage {
     writes: u64,
     /// 真の間は書き込みがすべて失敗する。
     pub broken: bool,
+    /// これまでに読んだ回数。
+    pub reads: usize,
+    /// 何回目から何回目までの読み出しを失敗させるか。
+    pub broken_reads: Range<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +29,13 @@ impl MemoryStorage {
     pub fn put(&mut self, path: &str, data: impl Into<Vec<u8>>) {
         self.writes += 1;
         self.files.insert(path.into(), (data.into(), self.writes));
+    }
+
+    /// 大きさと更新の目印を変えずに、中身を壊す。
+    pub fn corrupt(&mut self, path: &str) {
+        if let Some((data, _)) = self.files.get_mut(path) {
+            data.fill(0);
+        }
     }
 
     pub fn remove(&mut self, path: &str) {
@@ -56,6 +68,10 @@ impl Storage for MemoryStorage {
     }
 
     fn read(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, Broken> {
+        self.reads += 1;
+        if self.broken_reads.contains(&self.reads) {
+            return Err(Broken);
+        }
         let data = self.get(path).ok_or(Broken)?;
         let rest = data.get(offset as usize..).unwrap_or_default();
         let len = rest.len().min(buf.len());
