@@ -1,0 +1,6 @@
+[build]
+target = "thumbv8m.main-none-eabihf"
+
+# cargo run で、ビルドしたものを PicoCalc に書き込んでログを出す (docs/firmware.md)
+[target.'cfg(all(target_arch = "arm", target_os = "none"))']
+runner = "../../tools/pico.py run --elf"
