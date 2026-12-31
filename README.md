@@ -158,6 +158,8 @@ $ cargo run --release -p umbra-dictgen -- eval target/dict/2000000-512.umd latti
 評価文は CC BY-SA のため同梱していません。測定の条件と結果は
 [報告書](docs/reports/2026-12-30-dictionary-size.md)、判断は [ADR 0011](docs/adr/0011-mozc-dictionary-in-2mb.md) にあります。
 
+元のコストのままではおかしな変換になる語は、[`adjust.tsv`](crates/umbra-dictgen/src/adjust.tsv) でコストを直します。
+
 学習しながら書いたときの質は `learn` で測ります ([ADR 0017](docs/adr/0017-bounded-learning.md))。結果が変わった件を
 標準出力に、集計を標準エラー出力に書きます。
 
