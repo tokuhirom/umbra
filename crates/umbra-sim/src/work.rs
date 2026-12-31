@@ -217,4 +217,9 @@ impl<S: Storage> Storage for MeteredStorage<S> {
         self.meter.sd(2 * LOOKUP, RENAME_WRITES);
         self.inner.rename(from, to)
     }
+
+    fn replace_with(&mut self, from: &str, to: &str) -> Result<(), S::Error> {
+        self.meter.sd(2 * LOOKUP, RENAME_WRITES);
+        self.inner.replace_with(from, to)
+    }
 }

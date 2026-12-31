@@ -8,7 +8,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 
-/** Vault のファイルは一度に置き換えられないので、書いている途中で止まることがある。 */
+/** 保存先のファイルは一度に置き換えられないので、書いている途中で止まることがある。 */
 class RecoveryTest {
     private class Torn : Files {
         val files = mutableMapOf<String, ByteArray>()
@@ -24,6 +24,8 @@ class RecoveryTest {
             if (stop == null) files[path] = data else if (stop >= 0) files[path] = data.copyOf(stop)
             if (stop != null) throw IOException("stopped")
         }
+
+        override fun list() = files.filterKeys { '/' !in it }.map { (name, data) -> Entry(name, data.size.toLong(), null) }
 
         override fun append(path: String, data: ByteArray) {
             files[path] = (files[path] ?: ByteArray(0)) + data
@@ -57,7 +59,7 @@ class RecoveryTest {
         return if (reply is Message.Want) receive(Message.Data(id, reply.offset, data.copyOfRange(reply.offset.toInt(), data.size))) else reply
     }
 
-    private fun receive(message: Message) = gate.receive(message.encode()) { Message.Time(0, 0) }
+    private fun receive(message: Message) = gate.receive(message.encode()) { Message.Time(0, 0, 0) }
 
     private fun tear(stopAt: Int) {
         assertIs<Message.Saved>(send("a.md", "old"))
@@ -117,5 +119,31 @@ class RecoveryTest {
             gate = open()
         }
         assertNull(vault.stopAt)
+    }
+
+    /** 途中までしか書けていないファイルを、カードに渡さない。 */
+    @Test
+    fun givesTheWholeTextAfterATornWrite() {
+        vault.stopAt = 3
+        assertIs<Message.Refused>(send("a.md", "一二三"))
+        assertEquals("一", vault.text("a.md"))
+        val give = assertIs<Message.Give>(receive(Message.Next(1, restart = true)))
+        assertEquals("一二三", vault.text("a.md"))
+        val data = assertIs<Message.Data>(receive(Message.Fetch(give.id, 0u, 500u)))
+        assertEquals("一二三", data.payload.copyOfRange(data.payload.size - 9, data.payload.size).decodeToString())
+    }
+
+    /** 長さの上限と、更新日時の分からない保管場所。 */
+    @Test
+    fun givesOnlyWhatTheCardCanOpen() {
+        vault.files["huge.md"] = ByteArray(MAX_BODY + 1) { 'a'.code.toByte() }
+        assertEquals(Message.Nothing, receive(Message.Next(1, restart = true)))
+        vault.files["huge.md"] = ByteArray(MAX_BODY) { 'a'.code.toByte() }
+        val give = assertIs<Message.Give>(receive(Message.Next(1, restart = true)))
+        assertEquals(Message.Noted(give.id), receive(Message.Took(give.id, stored = true)))
+        assertEquals(Message.Nothing, receive(Message.Next(1, restart = false)))
+        assertEquals(Message.Nothing, receive(Message.Next(1, restart = true)))
+        vault.files["huge.md"] = ByteArray(MAX_BODY) { 'b'.code.toByte() }
+        assertIs<Message.Give>(receive(Message.Next(1, restart = true)))
     }
 }

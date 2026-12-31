@@ -20,6 +20,9 @@ class DirectoryFiles(private val root: File) : Files {
         NioFiles.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
     }
 
+    override fun list(): List<Entry> =
+        root.listFiles().orEmpty().filter { it.isFile }.map { Entry(it.name, it.length(), it.lastModified()) }
+
     /** 書き終えるのを待たない。スマホの電源が落ちて欠けても、[Gate] が気付いてもらい直す。 */
     override fun append(path: String, data: ByteArray) {
         FileOutputStream(root.resolve(path), true).use { it.write(data) }

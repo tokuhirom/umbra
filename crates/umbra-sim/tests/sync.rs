@@ -71,7 +71,7 @@ impl BleLink for Phone {
     fn write(&mut self, data: &[u8]) -> Result<(), ()> {
         self.left = self.left.checked_sub(1).ok_or(())?;
         if let Some(reply) = self.gate.receive(data, NOW.unix, NOW.utc_offset_minutes) {
-            let mut buf = [0; 64];
+            let mut buf = [0; 512];
             let len = reply.encode(&mut buf).unwrap();
             self.replies.push_back(buf[..len].into());
         }
@@ -178,9 +178,61 @@ fn keeps_what_was_written_on_the_phone() {
     phone.gate.vault().put("無題.md", "スマホで書いた");
     press(&mut d, "- <esc>y");
     connect(&mut d, &mut phone);
-    assert_eq!(dock(&mut d), "スマホ側と違うので、別の名前で送りました");
+    assert_eq!(dock(&mut d), "両方で変わった原稿は、両方を残しました");
     assert_eq!(phone.text("無題.md"), Some("スマホで書いた"));
     assert_eq!(phone.text("無題 (PicoCalc).md"), Some("- - "));
+    // PicoCalc でも同じ形になり、開いていた原稿の画面も変わる
+    assert_eq!(d.app.editor().text(), "スマホで書いた");
+    assert_eq!(d.storage().get("無題 (PicoCalc).md"), Some(&b"- - "[..]));
+    assert_eq!(state(&d), SyncState::Done);
+}
+
+#[test]
+fn changes_on_the_phone_show_up_in_the_open_manuscript() {
+    let (mut d, mut phone) = (desk(MemoryStorage::default()), Phone::new());
+    press(&mut d, "- <esc>nb<enter><enter>- - - <esc>y");
+    connect(&mut d, &mut phone);
+    phone.gate.vault().put("b.md", "- - スマホで書いた");
+    phone.gate.vault().put("c.md", "新しい");
+    press(&mut d, "<left><esc>y");
+    let cursor = d.app.editor().cursor();
+    connect(&mut d, &mut phone);
+    assert_eq!(dock(&mut d), "スマホの変更を受け取りました");
+    assert_eq!(d.app.editor().text(), "- - スマホで書いた");
+    assert!(d.app.editor().cursor() <= cursor && !d.app.editor().is_modified());
+    assert_eq!(d.storage().get("c.md"), Some("新しい".as_bytes()));
+
+    // 続きを書いて保存しても、ほかで書き換えられたことにはならない
+    press(&mut d, "<end>- <esc>y");
+    connect(&mut d, &mut phone);
+    assert_eq!(phone.text("b.md"), Some("- - スマホで書いた- "));
+    assert_eq!(phone.gate.vault().paths().count(), 3);
+
+    // 開いている原稿をスマホで消した
+    phone.gate.vault().remove("b.md");
+    press(&mut d, "<esc>y");
+    connect(&mut d, &mut phone);
+    assert_eq!((d.app.path(), d.app.editor().text().as_str()), ("", ""));
+    assert_eq!(d.storage().get(".trash/b.md"), Some("- - スマホで書いた- ".as_bytes()));
+    assert_eq!(state(&d), SyncState::Done);
+}
+
+/// 書いている途中や変換の途中の原稿は、受け取っても入れ替えない。
+#[test]
+fn the_manuscript_being_written_is_not_replaced() {
+    let (mut d, mut phone) = (desk(MemoryStorage::default()), Phone::new());
+    press(&mut d, "- <esc>y");
+    connect(&mut d, &mut phone);
+    phone.gate.vault().put("無題.md", "スマホで書いた");
+    press(&mut d, "<esc>yka");
+    connect(&mut d, &mut phone);
+    assert_eq!((d.app.editor().text().as_str(), dock(&mut d).as_str()), ("- ", "か"));
+    press(&mut d, "<enter>");
+    press(&mut d, "<esc>y");
+    connect(&mut d, &mut phone);
+    assert_eq!(phone.text("無題.md"), Some("スマホで書いた"));
+    assert_eq!(phone.text("無題 (PicoCalc).md"), Some("- か"));
+    assert_eq!(d.app.editor().text(), "スマホで書いた");
 }
 
 #[test]

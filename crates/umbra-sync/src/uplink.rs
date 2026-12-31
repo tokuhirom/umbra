@@ -5,57 +5,20 @@ use umbra_hal::Storage;
 
 use crate::WINDOW;
 use crate::head::{DELETED, Head, transfer_id};
-use crate::message::{Error, MIN_WRITE_LEN, Message, Reason};
+use crate::message::{Error, MIN_WRITE_LEN, Message};
+use crate::session::{End, Event, Step};
 use crate::sha256::{Digest, digest_file};
 use crate::unsent::Unsent;
 
 /// 返事を待つ時間 (ミリ秒)。Android の保存が遅くても、同じことを尋ね直すだけで害はない。
-const TIMEOUT: u64 = 2_000;
+pub(crate) const TIMEOUT: u64 = 2_000;
 /// 進まないまま尋ねる回数。
-const MAX_TRIES: u8 = 8;
+pub(crate) const MAX_TRIES: u8 = 8;
 /// 送っている間に原稿が変わったとき、同じ接続で送り直す回数。
 const MAX_RESTARTS: u8 = 3;
 
 /// GATT の値は 512 バイトまでなので、これより長くは送れない。
-const MAX_PAYLOAD: usize = Message::payload_len(512);
-
-/// [`Uplink::poll`] の結果。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Step {
-    /// `out` の先頭からこの長さを送り、もう一度呼ぶ。
-    Send(usize),
-    /// 返事が届くか、この時刻 (ミリ秒) になるまで待つ。
-    Wait(u64),
-    /// 切断してよい。
-    End(End),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum End {
-    /// すべての原稿について、送るか、断られるかした。残りは [`Unsent::is_empty`] で分かる。
-    Finished,
-    NoReply,
-    /// 相手の形式の版が違う。
-    Incompatible,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Event {
-    /// 時計を合わせる。
-    Time {
-        unix: u64,
-        utc_offset_minutes: i16,
-    },
-    /// 相手が 1 件を保存した。
-    Saved {
-        renamed: bool,
-    },
-    /// 相手に消してもらった。`kept` なら、相手側で書き換えられていたので残っている。
-    Deleted {
-        kept: bool,
-    },
-    Refused(Reason),
-}
+pub(crate) const MAX_PAYLOAD: usize = Message::payload_len(512);
 
 #[derive(Debug)]
 enum Phase {
@@ -89,7 +52,8 @@ struct Transfer {
 ///
 /// 切れたら捨ててよい。続きは [`Unsent`] と、相手が持っている途中までのデータから分かる。
 #[derive(Debug)]
-pub struct Uplink {
+pub(crate) struct Uplink {
+    card: u64,
     phase: Phase,
     /// 調べている原稿の、一覧での位置。
     index: usize,
@@ -101,15 +65,10 @@ pub struct Uplink {
     answered: bool,
 }
 
-impl Default for Uplink {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Uplink {
-    pub fn new() -> Self {
+    pub fn new(card: u64) -> Self {
         Self {
+            card,
             phase: Phase::Greeting,
             index: 0,
             transfer: None,
@@ -118,6 +77,11 @@ impl Uplink {
             restarts: 0,
             answered: false,
         }
+    }
+
+    /// あいさつの済んだ接続で、一覧の先頭からもう一度送る。
+    pub fn again(&mut self) {
+        self.go_to(0);
     }
 
     /// 次にすることを返す。`out` は 1 回に書き込める長さ (ATT MTU - 3) にする。
@@ -141,7 +105,7 @@ impl Uplink {
             match (&self.phase, &mut self.transfer) {
                 (&Phase::Ended(end), _) => return Ok(Step::End(end)),
                 (Phase::Greeting, _) => {
-                    if let Some(step) = self.ask(now, Message::Hello, out) {
+                    if let Some(step) = self.ask(now, Message::Hello { card: self.card }, out) {
                         return Ok(step);
                     }
                 }
@@ -201,9 +165,9 @@ impl Uplink {
             }
             Err(_) => return Ok(None),
         };
-        if let Message::Time { unix, utc_offset_minutes } = message {
-            // 遅れて届いた 2 つ目で、時計を戻さない
-            if !matches!(self.phase, Phase::Greeting) {
+        if let Message::Time { card, unix, utc_offset_minutes } = message {
+            // 遅れて届いた 2 つ目で時計を戻さず、相手がカードの番号を知らないまま送り始めない
+            if !matches!(self.phase, Phase::Greeting) || card != self.card as u32 {
                 return Ok(None);
             }
             self.go_to(0);
@@ -353,6 +317,6 @@ impl Transfer {
 }
 
 /// 長さは `poll` の始めに確かめてある。
-fn encode(message: Message, out: &mut [u8]) -> usize {
+pub(crate) fn encode(message: Message, out: &mut [u8]) -> usize {
     message.encode(out).expect("fits in the write length")
 }

@@ -194,6 +194,11 @@ impl<C: Converter> App<C> {
         self.finder = None;
     }
 
+    /// 本文が入れ替わったので、見つけた場所を忘れる。
+    pub fn end_search(&mut self) {
+        self.search = None;
+    }
+
     /// 保管フォルダ全体から探し始める。[`Finder::step`] を呼んで進める。
     pub fn find_all(&mut self, query: &str) {
         self.prompt = None;

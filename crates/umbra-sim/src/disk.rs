@@ -99,6 +99,19 @@ impl Storage for DiskStorage {
         File::open(folder(&from))?.sync_all()?;
         Ok(true)
     }
+
+    fn replace_with(&mut self, from: &str, to: &str) -> io::Result<()> {
+        let (from, to) = (self.full_path(from), self.full_path(to));
+        // リンクそのものではなく、リンク先を書き換える
+        let to = fs::canonicalize(&to).unwrap_or(to);
+        if let Ok(metadata) = fs::metadata(&to) {
+            fs::set_permissions(&from, metadata.permissions())?;
+        }
+        let dir = to.parent().unwrap_or(Path::new("/"));
+        fs::create_dir_all(dir)?;
+        fs::rename(&from, &to)?;
+        File::open(dir)?.sync_all()
+    }
 }
 
 #[cfg(test)]

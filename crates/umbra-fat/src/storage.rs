@@ -257,6 +257,22 @@ impl<D: BlockDevice> Storage for Fat<D> {
         self.untidy |= self.remove(&old).is_err();
         Ok(true)
     }
+
+    fn replace_with(&mut self, from: &str, to: &str) -> Result<(), Self::Error> {
+        let Some(mut target) = self.file(to)? else {
+            return self.rename(from, to).map(|_| ());
+        };
+        let new = self.file(from)?.ok_or(Error::NotFound)?;
+        self.last = None;
+        // 2 つの項目が同じ中身を指すと、片方を書き換えたときにもう片方が壊れる。先に元の名前を消し、
+        // ここで止まったら、受け取った中身を失うだけにする
+        self.remove(&new)?;
+        let before = target.cluster;
+        self.update(&mut target, new.cluster, new.len)?;
+        self.last = Some((to.into(), target));
+        self.untidy |= self.release(before).is_err();
+        Ok(())
+    }
 }
 
 impl<D: BlockDevice> Fat<D> {

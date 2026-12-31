@@ -5,12 +5,12 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * 原稿を受け取って保存先に保存する。
+ * 保存先のフォルダを、PicoCalc のカードとそろえる。
  *
  * [vault] は原稿の保管場所、[private] はアプリだけが使う場所。作り直しても途中から続ける。
  * 届いた順に 1 つずつ [receive] に渡すこと。複数のスレッドから同時に呼んではいけない。
  *
- * 保存先に書いたら、そのパスで [onWritten] を呼ぶ。
+ * 保存先に書いたら、そのパスで [onWritten] を呼ぶ。カードに渡し終えたら [onTaken] を呼ぶ。
  */
 class Gate
 @Throws(IOException::class)
@@ -18,6 +18,7 @@ constructor(
     private val vault: Files,
     private val private: Files,
     private val onWritten: (String) -> Unit = {},
+    private val onTaken: (String) -> Unit = {},
 ) {
     /** 受け取りかけの転送。 */
     private class Partial(val id: Long, val total: UInt, var received: UInt) {
@@ -25,7 +26,9 @@ constructor(
         var reported = received
     }
 
-    private data class Saved(val id: Long, val renamed: Boolean, val path: String)
+    private data class Saved(val id: Long, val renamed: Boolean, val digest: Digest, val path: String)
+
+    private val outgoing = Outgoing(vault, private)
 
     private var partial: Partial? = private.read(PARTIAL)?.let(::readPartial)
 
@@ -61,15 +64,64 @@ constructor(
                 return if (e.problem == Problem.UNSUPPORTED_VERSION) now() else null
             }
         return when (message) {
-            Message.Hello -> now()
+            is Message.Hello ->
+                try {
+                    outgoing.meet(message.card)
+                    now().copy(card = message.card.toInt())
+                } catch (_: IOException) {
+                    UNREADABLE
+                }
+            is Message.Next -> if (message.card == 0L) null else next(message)
+            is Message.Fetch -> outgoing.fetch(message.id, message.offset, message.len)
+            is Message.Took -> took(message)
             is Message.Offer -> offer(message.id, message.total)
             is Message.Data -> data(message)
             else -> null
         }
     }
 
+    private fun next(message: Message.Next): Message =
+        try {
+            // 書きかけのファイルを渡さない
+            if (message.restart) recover()
+            outgoing.next(message.card, message.restart)
+        } catch (_: IOException) {
+            UNREADABLE
+        }
+
+    /** 相手が受け取り終えた。 */
+    private fun took(message: Message.Took): Message {
+        val (path, digest) = outgoing.took(message.id) ?: return Message.Noted(message.id)
+        if (!message.stored) return Message.Noted(message.id)
+        return try {
+            // 同じ内容がまた同じ id で送られてきたときに、前に保存したからと受け取らずに済ませない
+            writeSaved(saved.filterNot { isSameName(it.path, path) })
+            outgoing.agree(path, digest)
+            onTaken(path)
+            Message.Noted(message.id)
+        } catch (_: IOException) {
+            Message.Refused(message.id, Reason.STORAGE)
+        }
+    }
+
+    private fun writeSaved(next: List<Saved>) {
+        saved = next
+        val lines = next.joinToString("") {
+            "${it.id.toHexString()}\t${if (it.renamed) 1 else 0}\t${it.digest}\t${it.path}\n"
+        }
+        private.replace(SAVED, lines.encodeToByteArray())
+    }
+
     private fun offer(id: Long, total: UInt): Message {
-        saved.find { it.id == id }?.let { return Message.Saved(id, it.renamed) }
+        saved.find { it.id == id }?.let {
+            return try {
+                // 前に保存したときは、どのカードのものか分からなかったかもしれない
+                outgoing.agree(it.path, it.digest)
+                Message.Saved(id, it.renamed)
+            } catch (_: IOException) {
+                Message.Refused(id, Reason.STORAGE)
+            }
+        }
         try {
             recover()
         } catch (_: IOException) {
@@ -131,8 +183,7 @@ constructor(
         val body = data.drop(head.length)
         val intact = if (head.digest == Digest.DELETED) body.isEmpty() else Digest.of(body) == head.digest
         if (!intact) return null
-        val id = ByteBuffer.wrap(sha256(data.copyOf(head.length))).order(ByteOrder.LITTLE_ENDIAN).getLong()
-        return Received(id, head, body)
+        return Received(Head.transferId(data.copyOf(head.length)), head, body)
     }
 
     /** 届いたデータが壊れていれば `null`。 */
@@ -142,13 +193,9 @@ constructor(
         if (!isSafePath(head.path)) return Message.Refused(id, Reason.PATH)
 
         val renamed = if (head.digest == Digest.DELETED) trash(head) else write(head, received.body)
-        val entry = Saved(id, renamed, head.path)
-        saved = (listOf(entry) + saved.filter { it.path != head.path }).take(MAX_SAVED)
-        val lines = saved.joinToString("") {
-            "${it.id.toHexString()}\t${if (it.renamed) 1 else 0}\t${it.path}\n"
-        }
-        private.replace(SAVED, lines.encodeToByteArray())
-        return Message.Saved(id, entry.renamed)
+        outgoing.agree(head.path, head.digest)
+        writeSaved((listOf(Saved(id, renamed, head.digest, head.path)) + saved.filter { it.path != head.path }).take(MAX_SAVED))
+        return Message.Saved(id, renamed)
     }
 
     /** 保存先に書き、別名にしたら真を返す。 */
@@ -209,6 +256,7 @@ constructor(
 
         /** 前に知らせてからこれだけ届くたびに、位置を知らせる。 */
         private const val REPORT_EVERY = 2048u
+        private val UNREADABLE = Message.Refused(0, Reason.STORAGE)
         private const val PARTIAL = "partial"
         private const val PARTIAL_HEADER_LEN = 12
         private const val SAVED = "saved"
@@ -228,10 +276,11 @@ constructor(
         }
 
         private fun readSaved(line: String): Saved? {
-            val fields = line.split('\t', limit = 3)
-            if (fields.size != 3) return null
+            val fields = line.split('\t', limit = 4)
+            if (fields.size != 4) return null
             val id = fields[0].toULongOrNull(16) ?: return null
-            return Saved(id.toLong(), fields[1] == "1", fields[2])
+            val digest = Digest.parse(fields[2]) ?: return null
+            return Saved(id.toLong(), fields[1] == "1", digest, fields[3])
         }
 
         private fun ByteArray.drop(n: Int) = copyOfRange(minOf(n, size), size)

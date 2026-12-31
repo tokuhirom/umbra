@@ -246,6 +246,27 @@ fn survives_power_loss_while_renaming() {
     );
 }
 
+#[test]
+fn survives_power_loss_while_replacing_with_another_file() {
+    let (from, to) = (".umbra/incoming", "原稿/下書き.md");
+    cut_everywhere(
+        |fat| {
+            fat.replace(to, &[&text(3000, 1)]).unwrap();
+            fat.replace(from, &[&text(6000, 2)]).unwrap();
+        },
+        |fat| fat.replace_with(from, to),
+        &[to],
+    );
+    let mut fat = Fat::mount(Card::new(1)).unwrap();
+    fat.replace(from, &[&text(700, 3)]).unwrap();
+    fat.replace_with(from, to).unwrap();
+    assert_eq!((fat.stat(from).unwrap(), read_all(&mut fat, to)), (None, text(700, 3)));
+    fat.replace(from, &[]).unwrap();
+    fat.replace_with(from, to).unwrap();
+    assert_eq!((fat.stat(from).unwrap(), read_all(&mut fat, to)), (None, vec![]));
+    assert_eq!(fat.device().check(false), 0);
+}
+
 /// 切り替えたあとの片付けだけに失敗したら、保存は成功とし、開き直しても同じファイルに見える。
 #[test]
 fn a_failed_cleanup_is_not_a_failed_save() {

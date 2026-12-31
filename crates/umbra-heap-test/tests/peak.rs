@@ -6,10 +6,13 @@
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::time::Duration;
 
 use umbra_files::{MAX_LEN, MemoryStorage};
-use umbra_hal::{Key, KeyEvent, Stat, Storage};
+use umbra_gate::Gate;
+use umbra_hal::{BleLink, Key, KeyEvent, Stat, Storage};
 use umbra_ime::LatticeConverter;
 use umbra_ime::mock::MockDictionary;
 use umbra_sim::{Desk, parse_script};
@@ -37,6 +40,52 @@ unsafe impl GlobalAlloc for Counter {
         }
         // SAFETY: 呼び出し側の約束をそのまま渡す
         unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+/// 相手のスマホ。スマホの分は RAM の使用量に数えない。
+struct Phone {
+    gate: Gate<MemoryStorage, MemoryStorage>,
+    replies: VecDeque<Vec<u8>>,
+}
+
+impl Phone {
+    fn uncounted<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let counting = COUNTING.swap(false, Relaxed);
+        let result = f(self);
+        COUNTING.store(counting, Relaxed);
+        result
+    }
+}
+
+impl BleLink for Phone {
+    type Error = ();
+
+    fn max_write_len(&self) -> usize {
+        244
+    }
+
+    fn can_write(&mut self) -> bool {
+        self.replies.len() < 4
+    }
+
+    fn write(&mut self, data: &[u8]) -> Result<(), ()> {
+        self.uncounted(|phone| {
+            let mut buf = [0; 512];
+            if let Some(reply) = phone.gate.receive(data, 1_798_630_000, 540) {
+                let len = reply.encode(&mut buf).unwrap();
+                phone.replies.push_back(buf[..len].into());
+            }
+        });
+        Ok(())
+    }
+
+    fn poll_notification(&mut self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
+        Ok(self.uncounted(|phone| {
+            let reply = phone.replies.pop_front()?;
+            buf[..reply.len()].copy_from_slice(&reply);
+            Some(reply.len())
+        }))
     }
 }
 
@@ -95,6 +144,10 @@ impl Storage for Card {
     fn rename(&mut self, from: &str, to: &str) -> Result<bool, Broken> {
         self.uncounted(|s| s.rename(from, to))
     }
+
+    fn replace_with(&mut self, from: &str, to: &str) -> Result<(), Broken> {
+        self.uncounted(|s| s.replace_with(from, to))
+    }
 }
 
 fn press(desk: &mut Desk<LatticeConverter<MockDictionary>, Card>, script: &str) {
@@ -102,6 +155,44 @@ fn press(desk: &mut Desk<LatticeConverter<MockDictionary>, Card>, script: &str) 
         assert!(!desk.handle(event));
         desk.app.refresh();
     }
+}
+
+/// 上限の長さの原稿を開いたまま、同じ長さのものを受け取っても、本文の場所は増えない。
+fn sync_with_the_longest_text(long: &str) -> usize {
+    let mut folder = MemoryStorage::default();
+    folder.put("a.md", long.replacen('あ', "い", 1));
+    for i in 0..300 {
+        folder.put(&format!("スマホで書いた長めの名前の原稿{i:03}.md"), "い");
+    }
+    let gate = Gate::new(folder, MemoryStorage::default()).unwrap();
+    let mut phone = Phone { gate, replies: VecDeque::with_capacity(8) };
+    let mut card = MemoryStorage::default();
+    card.put("a.md", long);
+    for i in 0..300 {
+        card.put(&format!("カードにもとからある原稿{i:03}.md"), "い");
+    }
+    COUNTING.store(true, Relaxed);
+    let mut desk = Desk::resume(Card(card), LatticeConverter::new(MockDictionary));
+    desk.enable_sync();
+    press(&mut desk, "<esc>o<enter>");
+    assert_eq!(desk.app.path(), "a.md");
+    report("同期の前");
+    press(&mut desk, "<esc>y");
+    let mut now = Duration::ZERO;
+    while desk.wants_link() {
+        desk.pump(now, &mut phone);
+        now += Duration::from_millis(1);
+    }
+    let peak = report("同期");
+    COUNTING.store(false, Relaxed);
+    assert!(!desk.sync_failed());
+    assert!(desk.app.editor().text().starts_with('い'));
+    let card = &desk.storage().0;
+    assert_eq!(card.paths().filter(|path| !path.starts_with('.')).count(), 602);
+    drop(desk);
+    PEAK.store(0, Relaxed);
+    USED.store(0, Relaxed);
+    peak
 }
 
 /// 直前から今までの最大量 (KiB) を出し、数え直す。
@@ -119,6 +210,7 @@ fn peak_heap_with_the_longest_texts() {
     // 折り返しの計算も含むよう、段落に分ける
     let paragraph = "あ".repeat(199) + "\n";
     let long = paragraph.repeat(MAX_LEN / paragraph.len());
+    let syncing = sync_with_the_longest_text(&long);
     card.put("a.md", long.as_str());
     card.put("b.md", long.as_str());
     // 長く同期していないときの、未送信の一覧
@@ -180,6 +272,7 @@ fn peak_heap_with_the_longest_texts() {
     press(&mut desk, "<end>dy");
     peak = peak.max(report("一覧から消す"));
 
+    assert!(syncing < MAX_LEN + 40 * 1024, "{syncing}");
     // 本文の場所 1 つと、本文によらないもの (未送信の一覧、ファイルの一覧、Undo、画面の控えなど)
     assert!(peak < MAX_LEN + 144 * 1024, "{peak}");
 }

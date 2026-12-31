@@ -446,6 +446,7 @@ name = "umbra-heap-test"
 version = "0.1.0"
 dependencies = [
  "umbra-files",
+ "umbra-gate",
  "umbra-hal",
  "umbra-ime",
  "umbra-sim",

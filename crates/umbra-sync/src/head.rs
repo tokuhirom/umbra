@@ -51,9 +51,27 @@ impl<'a> Head<'a> {
 }
 
 /// 同じ原稿、同じ元の内容なら同じになる番号。再起動しても続きから送れ、届いたかも確かめられる。
-pub(crate) fn transfer_id(head: &[u8]) -> u64 {
+pub fn transfer_id(head: &[u8]) -> u64 {
     let [a, b, c, d, e, f, g, h, ..] = sha256(head);
     u64::from_le_bytes([a, b, c, d, e, f, g, h])
+}
+
+/// スマホから受け取る本文の上限 (バイト)。Umbra で開ける長さと同じ。
+pub const MAX_BODY: u32 = 128 * 1024;
+
+/// スマホからカードに送る名前か。保存先の直下にある文章のファイルだけにする。
+pub fn is_receivable(name: &str) -> bool {
+    let text = name.rsplit_once('.').is_some_and(|(stem, extension)| {
+        !stem.is_empty()
+            && (extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("txt"))
+    });
+    // カードの FAT で使えない文字も断る
+    text && is_safe_path(name) && !name.contains(['/', ':', '*', '?', '"', '<', '>', '|'])
+}
+
+/// 大文字と小文字だけの違いは、カードでもスマホでも同じ名前になる。
+pub fn is_same_name(a: &str, b: &str) -> bool {
+    a.chars().flat_map(char::to_lowercase).eq(b.chars().flat_map(char::to_lowercase))
 }
 
 /// 受け取ってよいパスか。
