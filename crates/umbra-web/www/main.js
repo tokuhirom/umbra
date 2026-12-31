@@ -31,6 +31,7 @@ let wasm;
 let files;
 let saveTimer = 0;
 let clockTimer = 0;
+let searchTimer = 0;
 /** まだ処理していない操作。 */
 const tasks = [];
 /** 実機なら前の操作を処理している間。 */
@@ -136,6 +137,11 @@ function work() {
     draw();
     showTime(spent);
     if (tasks.length > 0) work();
+    else if (wasm.umbra_is_searching()) {
+      // 間にキー入力を挟めるよう、少しずつ進める
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(run, 0, wasm.umbra_search);
+    }
   };
   if (wait > spent) setTimeout(finish, wait - spent);
   else finish();

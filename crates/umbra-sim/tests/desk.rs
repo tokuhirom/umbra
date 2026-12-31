@@ -132,7 +132,7 @@ fn shows_the_list_in_place_of_the_text() {
     assert!(status.starts_with("ファイル: 日記"));
     assert_eq!(first, "夏.md");
     assert_eq!(help, "↑↓:選ぶ Enter:開く n:新規 Esc:戻る");
-    assert_eq!(count, "1/1 r:名前 d:消す ←:上");
+    assert_eq!(count, "1/1 r:名前 d:消す f:全検索 ←:上");
     press(&mut d, "<enter>");
     assert!(rows(&d)[0].starts_with("夏.md "));
     assert_eq!(rows(&d)[1], "海");
@@ -161,6 +161,40 @@ fn renames_from_the_list() {
     press(&mut d, "<esc>or<bs><bs><bs>b<enter><enter>");
     assert_eq!(rows(&d)[2], "同じ名前のファイルがあります");
     assert!(rows(&d)[0].starts_with("名前: b "));
+}
+
+#[test]
+fn searches_every_file_and_opens_the_place() {
+    let mut d =
+        desk(&[("a.md", "い\nrust と雨"), ("日記/夏.md", "海と Rust\nRUST"), ("c.md", "う")]);
+    press(&mut d, "<esc>o<down><enter>- <esc>of<f1>rust<f1><enter>");
+    assert!(rows(&d)[0].starts_with("全検索: rust "));
+    assert!(d.is_searching());
+    while d.is_searching() {
+        assert!(d.tick(AUTOSAVE_AFTER));
+    }
+    // 書きかけの分も、保存してから探す
+    assert_eq!(saved(&mut d, "a.md").as_deref(), Some("- い\nrust と雨"));
+    press(&mut d, "<down>");
+    assert_eq!(rows(&d)[1..], ["a.md", "↑↓:選ぶ Enter:開く Esc:戻る", "2/2件 3個中"]);
+    press(&mut d, "<enter>");
+    assert_eq!((d.app.path(), d.app.editor().cursor()), ("日記/夏.md", "海と ".len()));
+    assert_eq!(rows(&d)[2], "1/2 rust");
+    press(&mut d, "<down><enter>- ");
+    assert_eq!(d.app.editor().text(), "海と Rust\n- RUST");
+
+    // 開いているファイルの中でも、見つかった場所に移る。空なら前と同じ語
+    press(&mut d, "<esc>of<enter>");
+    while d.is_searching() {
+        d.search();
+    }
+    press(&mut d, "<down><enter><enter>");
+    assert_eq!((d.app.path(), d.app.editor().cursor()), ("日記/夏.md", "海と ".len()));
+
+    // 途中でやめると一覧に戻る
+    press(&mut d, "<esc>of<enter><esc>");
+    assert!(!d.is_searching());
+    assert!(rows(&d)[0].starts_with("ファイル: 日記"));
 }
 
 #[test]

@@ -132,6 +132,15 @@ impl Web {
         }
     }
 
+    /// 全体の検索を少し進める。
+    pub fn search(&mut self) {
+        self.desk.search();
+    }
+
+    pub fn is_searching(&self) -> bool {
+        self.desk.is_searching()
+    }
+
     pub fn autosave(&mut self) {
         self.desk.save();
     }

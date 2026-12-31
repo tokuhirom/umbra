@@ -20,6 +20,8 @@ pub enum Picked {
     Folder(String),
     /// このフォルダに新しく作る。
     New,
+    /// 保管フォルダ全体から探す。
+    FindAll,
     Rename(String),
     Trash(String),
     /// フォルダを選んでいるので、名前を変えることも消すこともできない。
@@ -78,6 +80,7 @@ impl Picker {
                 return Some(Picked::Folder(parent(&self.dir).into()));
             }
             Key::Char('n') => return Some(Picked::New),
+            Key::Char('f') => return Some(Picked::FindAll),
             Key::Char(c @ ('r' | 'd')) => {
                 let entry = self.selected()?;
                 let path = join(&self.dir, &entry.name);
@@ -124,6 +127,7 @@ impl Picker {
         if self.selected().is_some_and(|e| !e.folder) {
             col = grid.put_str(1, col, "r:名前 d:消す ", Style::Normal);
         }
+        col = grid.put_str(1, col, "f:全検索 ", Style::Normal);
         if !self.dir.is_empty() {
             grid.put_str(1, col, "←:上", Style::Normal);
         }

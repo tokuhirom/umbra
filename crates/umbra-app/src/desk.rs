@@ -245,6 +245,21 @@ impl<C: Converter, S: Storage> Desk<C, S> {
             Some(Effect::List(dir)) => self.list(&dir),
             Some(Effect::Open(path)) => self.switch(&path),
             Some(Effect::Create { dir, name }) => self.create(&dir, &name),
+            Some(Effect::FindAll(query)) => {
+                // 保存できなくても、ほかのファイルは探せる
+                self.save();
+                self.app.find_all(&query);
+            }
+            Some(Effect::OpenFound { path, query }) => {
+                if path == self.shelf.path() {
+                    self.app.mark_opened(&path);
+                } else {
+                    self.switch(&path);
+                }
+                if self.shelf.path() == path && self.app.finder().is_none() {
+                    self.app.find_first(&query);
+                }
+            }
             Some(Effect::Rename { path, name }) => self.rename(&path, &name),
             Some(Effect::Trash(path)) => self.trash(&path),
             Some(Effect::AddWord { reading, surface }) => self.add_word(&reading, &surface),
@@ -253,8 +268,28 @@ impl<C: Converter, S: Storage> Desk<C, S> {
         false
     }
 
-    /// 打っていない間も、ときどき呼ぶ。`now` は任意の起点からの時間。保存を試みたら真を返す。
+    /// 保管フォルダ全体から探している途中か。真の間は [`Desk::tick`] を続けて呼ぶと早く終わる。
+    pub fn is_searching(&self) -> bool {
+        self.app.finder().is_some_and(|finder| !finder.is_done())
+    }
+
+    /// 打っていない間も、ときどき呼ぶ。`now` は任意の起点からの時間。画面が変わりうるなら真を返す。
     pub fn tick(&mut self, now: Duration) -> bool {
+        let searching = self.search();
+        self.autosave(now) || searching
+    }
+
+    /// 全体の検索を少し進める。
+    pub fn search(&mut self) -> bool {
+        let searching = self.is_searching();
+        if let Some(finder) = self.app.finder_mut() {
+            finder.step(self.shelf.storage());
+        }
+        searching
+    }
+
+    /// 保存を試みたら真を返す。
+    fn autosave(&mut self, now: Duration) -> bool {
         if !self.app.editor().is_modified() {
             self.modified_at = None;
             return false;

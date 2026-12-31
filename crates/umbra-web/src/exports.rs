@@ -104,6 +104,17 @@ pub extern "C" fn umbra_sync() -> bool {
     with_input(Web::set_sync)
 }
 
+/// 全体の検索の途中なら真を返す。その間は [`umbra_search`] を呼び続ける。
+#[unsafe(no_mangle)]
+pub extern "C" fn umbra_is_searching() -> bool {
+    with(|web| web.is_searching())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn umbra_search() {
+    with(|web| web.search());
+}
+
 /// 書き換えていれば保存する。
 #[unsafe(no_mangle)]
 pub extern "C" fn umbra_autosave() {

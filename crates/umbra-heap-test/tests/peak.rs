@@ -136,6 +136,21 @@ fn peak_heap_with_the_longest_texts() {
     peak = peak.max(report("上限まで打つ"));
     press(&mut desk, "<esc>s");
 
+    // 全体の検索で、上限まで見つける
+    COUNTING.store(false, Relaxed);
+    for i in 0..300 {
+        desk.storage().0.put(&format!("検索/{}{i:03}.md", "長".repeat(56)), "い\n".repeat(50));
+    }
+    COUNTING.store(true, Relaxed);
+    press(&mut desk, "<esc>ofi<enter><enter>");
+    while desk.is_searching() {
+        desk.search();
+        desk.app.refresh();
+    }
+    assert_eq!(desk.app.finder().unwrap().hits().len(), 100);
+    peak = peak.max(report("全体を検索"));
+    press(&mut desk, "<esc><esc>");
+
     desk.storage().uncounted(|s| {
         for i in 0..1200 {
             s.put(&format!("一覧に出す長めの名前のファイル{i:04}.md"), "");

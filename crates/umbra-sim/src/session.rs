@@ -11,6 +11,9 @@ use umbra_sync::SyncState;
 use crate::disk::DiskStorage;
 use crate::link::ProcessLink;
 
+/// 全体の検索を、描き直さずに続ける時間。
+const SEARCH_SLICE: Duration = Duration::from_millis(30);
+
 pub type SimApp = App<Box<dyn Converter>>;
 
 /// 保管フォルダをつないだアプリに、変換器の切り替えを足したもの。
@@ -85,6 +88,10 @@ impl Session {
         self.desk.wants_link()
     }
 
+    pub fn is_searching(&self) -> bool {
+        self.desk.is_searching()
+    }
+
     pub fn sync_failed(&self) -> bool {
         self.desk.sync_failed()
     }
@@ -131,6 +138,13 @@ impl Session {
         let now = self.started.elapsed();
         let old = (self.desk.app.status(), self.desk.app.notice().map(str::to_owned));
         let saved = self.desk.tick(now);
+        // 実機での時間を見積もらないなら、画面を描く合間にできるだけ進める
+        while self.pace.is_none()
+            && self.desk.is_searching()
+            && self.started.elapsed() - now < SEARCH_SLICE
+        {
+            self.desk.search();
+        }
         self.sync(now);
         self.meters.update(&mut self.desk.app, now);
         let app = &self.desk.app;
