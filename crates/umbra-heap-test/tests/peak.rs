@@ -65,8 +65,15 @@ impl Storage for Card {
     }
 
     fn list(&mut self, dir: &str, each: &mut dyn FnMut(&str, bool)) -> Result<(), Broken> {
-        // 渡した先で確保するものは数える
-        self.0.list(dir, each)
+        // 渡した先で確保するものだけを数える
+        let counting = COUNTING.load(Relaxed);
+        self.uncounted(|s| {
+            s.list(dir, &mut |name, folder| {
+                COUNTING.store(counting, Relaxed);
+                each(name, folder);
+                COUNTING.store(false, Relaxed);
+            })
+        })
     }
 
     fn read(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, Broken> {
@@ -114,6 +121,10 @@ fn peak_heap_with_the_longest_texts() {
     let long = paragraph.repeat(MAX_LEN / paragraph.len());
     card.put("a.md", long.as_str());
     card.put("b.md", long.as_str());
+    // 長く同期していないときの、未送信の一覧
+    let digest = "0123456789abcdef".repeat(4);
+    let unsent = (0..300).map(|i| format!("{digest}\t日記/ある日の日記その{i:04}.md\n"));
+    card.put(".umbra/unsent", unsent.collect::<String>());
     COUNTING.store(true, Relaxed);
 
     let mut desk = Desk::resume(Card(card), LatticeConverter::new(MockDictionary));
@@ -134,6 +145,13 @@ fn peak_heap_with_the_longest_texts() {
         desk.handle(KeyEvent { key: Key::Char('-'), shift: false });
     }
     peak = peak.max(report("上限まで打つ"));
+    press(&mut desk, "<esc>s");
+
+    // 1 文字ずつ消し続ける。Undo の履歴は、操作の数でも増える
+    for _ in 0..5000 {
+        desk.handle(KeyEvent { key: Key::Backspace, shift: false });
+    }
+    peak = peak.max(report("消し続ける"));
     press(&mut desk, "<esc>s");
 
     // 全体の検索で、上限まで見つける
@@ -158,7 +176,10 @@ fn peak_heap_with_the_longest_texts() {
     });
     press(&mut desk, "<esc>o");
     peak = peak.max(report("大きなフォルダの一覧"));
+    // 出し直すときに、前の一覧と並ばない
+    press(&mut desk, "<end>dy");
+    peak = peak.max(report("一覧から消す"));
 
-    // 本文の場所 1 つと、本文によらないもの (一覧、Undo、画面の控えなど)
-    assert!(peak < MAX_LEN + 128 * 1024, "{peak}");
+    // 本文の場所 1 つと、本文によらないもの (未送信の一覧、ファイルの一覧、Undo、画面の控えなど)
+    assert!(peak < MAX_LEN + 144 * 1024, "{peak}");
 }

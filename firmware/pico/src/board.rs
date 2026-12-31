@@ -1,5 +1,6 @@
 //! 起動、メモリ、キーボードと電池、再起動。
 
+use core::alloc::{GlobalAlloc, Layout};
 use core::cell::RefCell;
 use core::pin::pin;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -21,7 +22,33 @@ use umbra_picocalc::stats::Kind;
 use crate::{card, kept, lcd, log, radio, stats, usb};
 
 #[global_allocator]
-static HEAP: LlffHeap = LlffHeap::empty();
+static HEAP: Heap = Heap { inner: LlffHeap::empty(), peak: AtomicUsize::new(0) };
+
+/// これまでに使った最大の量を覚えておくヒープ。
+struct Heap {
+    inner: LlffHeap,
+    peak: AtomicUsize,
+}
+
+// SAFETY: 確保と解放は `LlffHeap` にそのまま任せる
+unsafe impl GlobalAlloc for Heap {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: 呼び出し側の約束をそのまま渡す
+        let place = unsafe { self.inner.alloc(layout) };
+        self.peak.fetch_max(self.inner.used(), Ordering::Relaxed);
+        if place.is_null() {
+            // このあと止まる。直前のログとして crash.txt に残る
+            let (used, free) = (self.inner.used(), self.inner.free());
+            log!("メモリ不足: {}バイト取れない 使用{used} 空き{free}", layout.size());
+        }
+        place
+    }
+
+    unsafe fn dealloc(&self, place: *mut u8, layout: Layout) {
+        // SAFETY: 呼び出し側の約束をそのまま渡す
+        unsafe { self.inner.dealloc(place, layout) }
+    }
+}
 
 /// スタックに残す量。残りの RAM をヒープにする。
 const STACK_LEN: usize = 48 * 1024;
@@ -42,7 +69,7 @@ fn init_memory() {
     let (start, end) = (&raw mut __sheap as usize, &raw const _stack_start as usize);
     let bottom = end - STACK_LEN;
     // SAFETY: 静的な変数とスタックの間で、ほかに使うものはない
-    unsafe { HEAP.init(start, bottom - start) }
+    unsafe { HEAP.inner.init(start, bottom - start) }
     STACK_BOTTOM.store(bottom, Ordering::Relaxed);
     // あふれたら、ヒープを壊す前に止まるようにする
     // SAFETY: スタックは今 `bottom` よりずっと上にある
@@ -56,7 +83,12 @@ fn init_memory() {
 
 /// (使っている量, 空き)
 pub fn heap() -> (usize, usize) {
-    (HEAP.used(), HEAP.free())
+    (HEAP.inner.used(), HEAP.inner.free())
+}
+
+/// これまでに使ったヒープの最大。
+pub fn peak_heap() -> usize {
+    HEAP.peak.load(Ordering::Relaxed)
 }
 
 /// これまでに使ったスタックの最大。

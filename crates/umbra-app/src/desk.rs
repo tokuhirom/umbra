@@ -362,6 +362,7 @@ impl<C: Converter, S: Storage> Desk<C, S> {
 
     fn list(&mut self, dir: &str) {
         let from = self.app.picker().map_or(self.app.path(), |p| p.dir()).to_owned();
+        self.app.drop_files();
         match self.shelf.list(dir, &from) {
             Ok(picker) => self.app.show_files(picker),
             Err(_) => self.app.notify("一覧を読めません"),
@@ -428,6 +429,7 @@ impl<C: Converter, S: Storage> Desk<C, S> {
 
     /// 一覧を出し直し、`path` を選んだ状態にする。
     fn relist(&mut self, path: &str) {
+        self.app.drop_files();
         match self.shelf.list(parent(path), path) {
             Ok(picker) => self.app.show_files(picker),
             Err(_) => {

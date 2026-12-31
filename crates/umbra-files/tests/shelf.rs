@@ -231,7 +231,7 @@ fn lists_folders_first_and_hides_the_rest() {
         ("日記帳.md", ""),
     ]);
     let names = |p: &umbra_files::Picker| {
-        p.entries().iter().map(|e| (e.name.clone(), e.folder)).collect::<Vec<_>>()
+        p.entries().map(|e| (e.name.to_string(), e.folder)).collect::<Vec<_>>()
     };
     s.open("b.md", &mut Editor::new("")).unwrap();
     let mut picker = s.list("", "b.md").unwrap();
