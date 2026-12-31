@@ -139,8 +139,8 @@ class MainActivity : Activity() {
     private companion object {
         val DOCUMENTS: Uri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents")
         const val HELP =
-            "Obsidian の保管庫 (Vault) か、その中のフォルダを選んでください。保管庫は「デバイスのストレージ」に" +
-                "作ったものに限ります。\n\nPicoCalc で Esc、y の順に押すと届きます。初めてのときは、" +
+            "原稿を保存するフォルダを選んでください。中の原稿は、ほかのアプリでも開けます。Obsidian で使うなら、" +
+                "「デバイスのストレージ」に作った保管庫か、その中のフォルダを選びます。\n\nPicoCalc で Esc、y の順に押すと届きます。初めてのときは、" +
                 "ペアリングを許可するかを尋ねる画面か通知が出ます。"
     }
 }

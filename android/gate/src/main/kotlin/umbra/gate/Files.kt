@@ -12,7 +12,7 @@ interface Files {
      * 丸ごと置き換える。ファイルや途中のフォルダがなければ作る。
      *
      * 書き終えてから戻る。アプリだけが使う場所では、途中で止まっても、元の内容か新しい内容のどちらかが残ること。
-     * Vault では、新しい内容の途中までになってもよい。[Gate] が後で書き直す。
+     * 使う人が選んだフォルダでは、新しい内容の途中までになってもよい。[Gate] が後で書き直す。
      */
     @Throws(IOException::class)
     fun replace(path: String, data: ByteArray)

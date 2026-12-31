@@ -7,7 +7,7 @@ import java.util.zip.CRC32
 
 /** 受け取れない理由。 */
 enum class Reason(val code: Byte) {
-    /** Vault の外や、`.` で始まる場所を指している。 */
+    /** 保存先の外や、`.` で始まる場所を指している。 */
     PATH(1),
     TOO_LARGE(2),
     STORAGE(3),

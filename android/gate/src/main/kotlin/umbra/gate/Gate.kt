@@ -5,12 +5,12 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * 原稿を受け取って Vault に保存する。
+ * 原稿を受け取って保存先に保存する。
  *
  * [vault] は原稿の保管場所、[private] はアプリだけが使う場所。作り直しても途中から続ける。
  * 届いた順に 1 つずつ [receive] に渡すこと。複数のスレッドから同時に呼んではいけない。
  *
- * Vault に書いたら、そのパスで [onWritten] を呼ぶ。
+ * 保存先に書いたら、そのパスで [onWritten] を呼ぶ。
  */
 class Gate
 @Throws(IOException::class)
@@ -34,7 +34,7 @@ constructor(
         private.read(SAVED)?.decodeToString().orEmpty().lines().mapNotNull(::readSaved)
 
     /**
-     * Vault に書いている途中で止まっていたら、書き直す。[receive] も新しい原稿を受け取る前に行うが、
+     * 保存先に書いている途中で止まっていたら、書き直す。[receive] も新しい原稿を受け取る前に行うが、
      * 壊れたファイルを早く直せるよう、アプリを始めたときにも呼ぶ。
      */
     @Throws(IOException::class)
@@ -151,7 +151,7 @@ constructor(
         return Message.Saved(id, entry.renamed)
     }
 
-    /** Vault に書き、別名にしたら真を返す。 */
+    /** 保存先に書き、別名にしたら真を返す。 */
     private fun write(head: Head, body: ByteArray): Boolean {
         val target = chooseTarget(head)
         if (!target.same) {
@@ -184,7 +184,7 @@ constructor(
     /** 保存する先と、すでに同じ内容か。 */
     private class Target(val path: String, val same: Boolean)
 
-    /** 相手が知っている内容だけを上書きする。それ以外は Vault 側で書いたものなので残し、別の名前にする。 */
+    /** 相手が知っている内容だけを上書きする。それ以外は保存先で書いたものなので残し、別の名前にする。 */
     private fun chooseTarget(head: Head): Target {
         var vacant: String? = null
         var number = 0
@@ -213,11 +213,11 @@ constructor(
         private const val PARTIAL_HEADER_LEN = 12
         private const val SAVED = "saved"
 
-        /** Vault に書いている間だけ、そのパスを置く。 */
+        /** 保存先に書いている間だけ、そのパスを置く。 */
         private const val WRITING = "writing"
         private const val MAX_SAVED = 1000
 
-        /** 消したものを移す、Vault の中のフォルダ。Obsidian の「Vault 内のゴミ箱」と同じ。 */
+        /** 消したものを移す、保存先の中のフォルダ。 */
         private const val TRASH = ".trash"
 
         private fun readPartial(data: ByteArray): Partial? {

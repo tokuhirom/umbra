@@ -1,4 +1,4 @@
-//! 原稿を受け取って Vault に保存する側の処理。
+//! 原稿を受け取って、選ばれたフォルダに保存する側の処理。
 //!
 //! `no_std` + `alloc`。手順のテストで Android の役をし、Android アプリの処理が従う手本になる。
 //! 形式と手順は `docs/sync-protocol.md` にある。
@@ -25,7 +25,7 @@ const PARTIAL_HEADER_LEN: usize = 12;
 /// 原稿ごとに、最後に保存したもの。新しい順で、1 行に `id<TAB>別名なら 1<TAB>パス`。
 const SAVED: &str = "saved";
 const MAX_SAVED: usize = 1000;
-/// 消したものを移す、Vault の中のフォルダ。Obsidian の「Vault 内のゴミ箱」と同じ。
+/// 消したものを移す、保存先の中のフォルダ。
 const TRASH: &str = ".trash";
 
 struct Partial {
@@ -235,7 +235,7 @@ where
 
     /// 保存する先と、すでに同じ内容かを返す。
     ///
-    /// 相手が知っている内容だけを上書きする。それ以外は Vault 側で書いたものなので残し、別の名前にする。
+    /// 相手が知っている内容だけを上書きする。それ以外は 保存先で書いたものなので残し、別の名前にする。
     fn choose_target(&mut self, head: &Head) -> Result<(String, bool), E> {
         let mut vacant = None;
         for number in 0.. {

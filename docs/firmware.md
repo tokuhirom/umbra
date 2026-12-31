@@ -46,7 +46,7 @@ $ tools/pico.py run --dict target/dict/2000000-512.umd
 
 ## スマホと同期する
 
-[受信アプリ](../README.md#android-の-obsidian-に送る)を入れて「受け取る」をオンにし、PicoCalc で `Esc` `y` を押します。
+[受信アプリ](../README.md#android-のフォルダに送る)を入れて「受け取る」をオンにし、PicoCalc で `Esc` `y` を押します。
 初めてのときは、スマホと PicoCalc に同じ 6 桁の数字が出ていることを確かめ、スマホで許可し、PicoCalc で `=` を押します。
 違う数字が出たら `Esc` でやめます。
 

@@ -53,8 +53,8 @@ internal class Head(
 /**
  * 受け取ってよいパスか。
  *
- * Vault の外と、`.` で始まる名前を断る。`.obsidian` に書けると、Obsidian の設定やプラグインを
- * 書き換えられてしまう。
+ * 保存先の外と、`.` で始まる名前を断る。`.` で始まるフォルダには、ほかのアプリの設定や
+ * ゴミ箱がある。
  */
 internal fun isSafePath(path: String): Boolean =
     path.none { it == '\\' || it.isISOControl() } &&
