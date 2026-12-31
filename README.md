@@ -14,12 +14,13 @@
 ## 今の状態
 
 > [!WARNING]
-> **実機では動作未検証です。** PicoCalc に書き込めるプログラムもまだありません。いま使えるのは PC とブラウザのシミュレータです。
+> **実機では動作未検証です。** PicoCalc に書き込むファームウェアはビルドできますが、まだ実機で動かしていません。
+> いま試せるのは PC とブラウザのシミュレータです。
 
 | 部分 | 状態 |
 | --- | --- |
 | 日本語入力、エディタ、ファイルの管理 | シミュレータで動く。実機では動作未検証 |
-| PicoCalc 用のファームウェア | 未作成。Raspberry Pi Pico 2 W (Flash 4MB) を想定し、[大きさだけを測っている](docs/adr/0019-flash-budget.md) |
+| PicoCalc 用のファームウェア | [書き込み方](docs/firmware.md)と UF2 はある。Raspberry Pi Pico 2 W (Flash 4MB) 用で、実機では動作未検証。Android への同期はまだ入っていない |
 | Android の受信アプリ | エミュレータと仮想の BLE で、CI で確かめている。本物のスマホと Bluetooth では動作未検証 |
 | 実機での速さと電池の持ち | 速さは[推定値](docs/adr/0024-device-pace.md)だけ。電池は未測定 |
 
@@ -115,7 +116,7 @@ $ cargo run --release -p umbra-sim -- --dict target/dict/2000000-512.umd ~/notes
 ## Android の Obsidian に送る
 
 PicoCalc で書いた原稿を、Android 13 以降で動く[受信アプリ](android/app)が Obsidian の保管庫 (Vault) に保存します。
-PicoCalc 用のプログラムがまだないので、いまは Bluetooth のある Linux の PC で、シミュレータから送ります。
+PicoCalc 用のファームウェアには同期がまだ入っていないので、いまは Bluetooth のある Linux の PC で、シミュレータから送ります。
 **この手順は、本物のスマホと PC の Bluetooth では動作未検証です。**
 
 1. アプリを入れる。[Android の CI](https://github.com/tokuhirom/umbra/actions/workflows/android.yml) の実行結果にある
@@ -140,8 +141,8 @@ $ sudo systemctl start bluetooth
 
 ## 仕組み
 
-本体は `no_std` の Rust で、実機で動かすクレートは外部クレートに依存していません。同じアプリ本体 (`umbra-app`) を、
-シミュレータと Web 版でも動かしています。
+本体は `no_std` の Rust で、下の表の `no_std` のクレートは外部クレートに依存していません。同じアプリ本体 (`umbra-app`) を、
+[PicoCalc 用のファームウェア](firmware/pico)、シミュレータ、Web 版で動かしています。
 
 | クレート | 役割 | `no_std` | `alloc` |
 | --- | --- | --- | --- |
@@ -153,6 +154,8 @@ $ sudo systemctl start bluetooth
 | `umbra-sync` | 原稿を BLE で送る形式と、PicoCalc 側の手順 | ○ | 使う |
 | `umbra-gate` | 受け取る側 (Android) の手本。同期のテストに使う | ○ | 使う |
 | `umbra-hal` | ハードウェアのトレイト定義 | ○ | 使わない |
+| `umbra-fat` | SD カードの FAT32 を、電源断に備えて読み書きする | ○ | 使う |
+| `umbra-picocalc` | PicoCalc のキーボードと画面の決まり、所要時間の集計 | ○ | 使わない |
 | `umbra-sim` | アプリを PC で動かすシミュレータ | - | - |
 | `umbra-web` | シミュレータを WebAssembly にした Web 版 | - | - |
 | `umbra-dictgen` | Mozc の公開辞書を縮めるツールと、変換の質の測定 (PC 用) | - | - |
@@ -168,9 +171,9 @@ $ cargo test
 $ cargo clippy --all-targets
 ```
 
-`no_std` の確認、Flash と RAM の測定、Android のテスト、辞書の作成と評価、Web 版のビルドは[開発の手引き](docs/development.md)にあります。
+PicoCalc への書き込みとログの見方は[ファームウェアの手引き](docs/firmware.md)、`no_std` の確認、Flash と RAM の測定、Android のテスト、辞書の作成と評価、Web 版のビルドは[開発の手引き](docs/development.md)にあります。
 
 ## ライセンス
 
 [MIT](LICENSE)。同梱のフォントは[東雲フォント](crates/umbra-draw/fonts/README.md)です。変換辞書は Mozc の公開データから作るもので、
-リポジトリには入れていません。
+リポジトリには入れていません。配布するファームウェアには、入っているもののライセンス表示を `LICENSES.txt` として添えます。

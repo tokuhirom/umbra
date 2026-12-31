@@ -1,0 +1,9 @@
+# リリースのプルリクエストを作る tagpr の設定 (ADR 0031)
+[tagpr]
+	releaseBranch = main
+	vPrefix = true
+	versionFile = firmware/pico/Cargo.toml
+	postVersionCommand = cargo update --workspace --manifest-path firmware/pico/Cargo.toml
+	changelog = false
+	# UF2 を添付してから、.github/workflows/release.yml が公開する
+	release = draft

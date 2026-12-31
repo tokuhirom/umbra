@@ -33,6 +33,9 @@ ADR はその時点での判断の記録です。後から覆してかまいま�
 | [0026](0026-resume-wrapping-from-marks.md) | 折り返しは、覚えておいた行の先頭から計算し直す | 有効 |
 | [0027](0027-trash-instead-of-delete.md) | 消したファイルは `.trash` に移し、相手側では知っている内容だけを移す | 有効 |
 | [0028](0028-search-all-files-without-an-index.md) | 全ファイルの検索は索引を作らず、カードを少しずつ読む | 有効 |
+| [0029](0029-pico-firmware.md) | ファームウェアは embassy-rp で作り、USB だけで書き換えと調査ができるようにする | 有効 |
+| [0030](0030-own-fat32.md) | SD カードの FAT32 は、書く順番まで決められる自作のクレートで読み書きする | 有効 |
+| [0031](0031-release-with-tagpr.md) | ファームウェアは tagpr で版を決め、GitHub の Pre-release に出す | 有効 |
 
 ## 書き方
 

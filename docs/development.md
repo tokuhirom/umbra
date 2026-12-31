@@ -6,10 +6,21 @@ Umbra のビルド、テスト、測定のしかたです。コマンドはど�
 $ cargo test
 $ cargo clippy --all-targets
 $ rustup target add thumbv7em-none-eabi
-$ cargo check --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-files -p umbra-app -p umbra-gate
+$ cargo check --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-files -p umbra-app -p umbra-gate -p umbra-fat -p umbra-picocalc
 ```
 
 最後のコマンドは `std` のないターゲットでビルドできることの確認です。
+
+SD カードの読み書き (`umbra-fat`) は、`fsck.fat` と `mtools` でも確かめられます。
+
+```console
+$ sudo apt install dosfstools mtools
+$ cargo test -p umbra-fat -- --ignored
+```
+
+## PicoCalc に書き込む
+
+ビルド、書き込み、ログの見方は[ファームウェアの手引き](firmware.md)にあります。
 
 ## Flash と RAM の使用量を測る
 

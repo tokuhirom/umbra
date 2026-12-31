@@ -414,6 +414,13 @@ name = "umbra-ed"
 version = "0.1.0"
 
 [[package]]
+name = "umbra-fat"
+version = "0.1.0"
+dependencies = [
+ "umbra-hal",
+]
+
+[[package]]
 name = "umbra-files"
 version = "0.1.0"
 dependencies = [
@@ -447,6 +454,13 @@ dependencies = [
 [[package]]
 name = "umbra-ime"
 version = "0.1.0"
+
+[[package]]
+name = "umbra-picocalc"
+version = "0.1.0"
+dependencies = [
+ "umbra-hal",
+]
 
 [[package]]
 name = "umbra-sim"

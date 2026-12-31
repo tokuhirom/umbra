@@ -21,12 +21,15 @@ jobs:
       - run: cargo +stable test --workspace --locked
         env:
           UMBRA_TRACES: ${{ runner.temp }}/traces.txt
+      # 作ったカードを、fsck.fat と mtools でも確かめる
+      - run: sudo apt-get install -y --no-install-recommends dosfstools mtools
+      - run: cargo +stable test --locked -p umbra-fat -- --ignored
       # Android 側の実装が、Rust のテストで起きたのと同じやりとりを再生する
       - run: ./gradlew --no-daemon :gate:test
         working-directory: android
         env:
           UMBRA_TRACES: ${{ runner.temp }}/traces.txt
-      - run: cargo +stable check --locked --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-files -p umbra-app -p umbra-gate
+      - run: cargo +stable check --locked --target thumbv7em-none-eabi -p umbra-ime -p umbra-ed -p umbra-sync -p umbra-hal -p umbra-draw -p umbra-files -p umbra-app -p umbra-gate -p umbra-fat -p umbra-picocalc
       - run: cargo +stable check --locked --target wasm32-unknown-unknown -p umbra-web
 
   # 本物の辞書で変換し、作業メモリと実機での時間の見積もりが上限を超えないことを確かめる
@@ -39,3 +42,21 @@ jobs:
       - run: cargo +stable test --release --locked -p umbra-heap-test --test convert -- --ignored --nocapture
         env:
           UMBRA_DICT: ${{ github.workspace }}/target/dict/2000000-512.umd
+
+  # PicoCalc に書き込む UF2 を作る。実機での動作は確かめていない
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --target thumbv8m.main-none-eabihf
+      - run: rustup default stable
+      - run: cargo fmt --check
+        working-directory: firmware/pico
+      - run: cargo clippy --release --locked --bins -- -D warnings
+        working-directory: firmware/pico
+      - run: tools/package-firmware.sh "$RUNNER_TEMP/firmware"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firmware
+          path: ${{ runner.temp }}/firmware
+          if-no-files-found: error

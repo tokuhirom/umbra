@@ -1,0 +1,42 @@
+# PicoCalc に Pico 2 W を載せて動かすファームウェア (ADR 0029)。
+# 外部クレートを本体の Cargo.lock に混ぜないよう、独立したワークスペースにしている。
+[workspace]
+
+[package]
+name = "umbra-pico"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+default-run = "umbra"
+
+[dependencies]
+umbra-app = { path = "../../crates/umbra-app" }
+umbra-draw = { path = "../../crates/umbra-draw" }
+umbra-ed = { path = "../../crates/umbra-ed" }
+umbra-fat = { path = "../../crates/umbra-fat" }
+umbra-hal = { path = "../../crates/umbra-hal" }
+umbra-ime = { path = "../../crates/umbra-ime" }
+umbra-picocalc = { path = "../../crates/umbra-picocalc" }
+
+cortex-m = "0.7"
+cortex-m-rt = "0.7"
+critical-section = "1"
+embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread", "executor-interrupt"] }
+embassy-futures = "0.1"
+embassy-rp = { version = "0.10", features = ["rp235xa", "time-driver", "critical-section-impl", "unstable-pac"] }
+embassy-time = "0.5"
+embassy-usb = "0.6"
+embedded-alloc = { version = "0.7", default-features = false, features = ["llff"] }
+embedded-hal = "1"
+embedded-hal-bus = "0.3"
+embedded-sdmmc = { version = "0.10", default-features = false }
+static_cell = "2"
+
+[profile.release]
+# 辞書と別の 2MB に収まる間は、大きさより速さを取る
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = "line-tables-only"
