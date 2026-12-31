@@ -35,6 +35,7 @@ fn source() -> Source {
             left: id,
             right: id,
             cost,
+            keep: false,
         })
         .collect();
     #[rustfmt::skip]
@@ -51,7 +52,7 @@ fn source() -> Source {
 
 fn image(source: &Source) -> Vec<u8> {
     let all: Vec<usize> = (0..source.entries.len()).collect();
-    build(source, &cluster(&source.matrix, 4, NOUN), &all)
+    build(source, &cluster(&source.matrix, 4, NOUN, &[]), &all)
 }
 
 fn found<D: Dictionary>(dict: &D, input: &str) -> Vec<(usize, String, bool, i32)> {
@@ -79,11 +80,15 @@ fn image_returns_every_word_of_the_source() {
 
 #[test]
 fn clustering_merges_ids_that_connect_alike() {
-    let classes = cluster(&source().matrix, 4, NOUN);
+    let classes = cluster(&source().matrix, 4, NOUN, &[]);
     assert_eq!((classes.matrix.lefts, classes.matrix.rights()), (4, 4));
     assert_eq!((classes.left[0], classes.right[0]), (0, 0));
     assert_eq!((classes.left[1], classes.right[1]), (1, 1));
     assert_eq!((classes.left[4], classes.right[4]), (1, 1));
+
+    let classes = cluster(&source().matrix, 4, NOUN, &[4]);
+    assert_eq!((classes.matrix.lefts, classes.matrix.rights()), (5, 5));
+    assert_eq!((classes.left[4], classes.right[4]), (4, 4));
 }
 
 #[test]
@@ -185,6 +190,7 @@ fn composable_words_are_kept_last() {
         left: NOUN,
         right: NOUN,
         cost: 3000,
+        keep: false,
     });
     let source = Source::new(source.entries, source.matrix, source.functional, NOUN);
     let composable = composable(&source);
@@ -196,6 +202,10 @@ fn composable_words_are_kept_last() {
     let order = rank(&source, &composable);
     let place = |s: &str| order.iter().position(|&i| source.entries[i].surface == s);
     assert!(place("私") < place("私は"));
+
+    let mut source = source;
+    source.entries.iter_mut().find(|e| e.surface == "私は").unwrap().keep = true;
+    assert_eq!(source.entries[rank(&source, &composable)[0]].surface, "私は");
 }
 
 #[test]
