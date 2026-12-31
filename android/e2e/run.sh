@@ -37,8 +37,13 @@ attempt() (
   }
   trap finish EXIT
   timeout 240 "$adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
-  "$adb" shell cmd bluetooth_manager enable
-  "$adb" shell cmd bluetooth_manager wait-for-state:STATE_ON
+  # 起動した直後は、Android の側で Bluetooth の準備が間に合わず、1 回では入らないことがある
+  for try in 1 2 3 4 5; do
+    "$adb" shell cmd bluetooth_manager enable
+    if "$adb" shell cmd bluetooth_manager wait-for-state:STATE_ON; then break; fi
+    [ "$try" != 5 ]
+    sleep 5
+  done
   "$adb" install "$apk"
   "$python" -u "$here/test.py" "$apk" "$sim" "$work"
 )
