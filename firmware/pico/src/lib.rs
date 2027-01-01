@@ -5,6 +5,7 @@ extern crate alloc;
 
 pub mod board;
 pub mod card;
+pub mod dictionary;
 pub mod kept;
 pub mod lcd;
 pub mod panel;

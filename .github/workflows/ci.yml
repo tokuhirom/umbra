@@ -66,7 +66,8 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" -q install unicorn==2.1.4
           built=firmware/pico/target/thumbv8m.main-none-eabihf/release
           "$RUNNER_TEMP/venv/bin/python" tools/boot-test.py \
-            "$RUNNER_TEMP/firmware/umbra.uf2" $built/umbra "$RUNNER_TEMP/firmware/umbra-check.uf2" $built/check
+            "$RUNNER_TEMP/firmware/umbra.uf2" $built/umbra "$RUNNER_TEMP/firmware/umbra-check.uf2" $built/check \
+            "$RUNNER_TEMP/firmware/umbra-solo.uf2" $built/solo
 
   # ファームウェアと同じ BLE スタックで書いたものを送り、仮想の BLE を通って届くことを確かめる
   ble:

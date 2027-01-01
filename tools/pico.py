@@ -3,6 +3,7 @@
 
   tools/pico.py run            Umbra をビルドして書き込み、ログを出し続ける
   tools/pico.py run --check    最初に試す確認用プログラムを書き込む
+  tools/pico.py run --solo     PicoCalc に載せる前の Pico 2 W だけで試すプログラムを書き込む
   tools/pico.py run --dict F   変換辞書も書き込む (ふだんは省く。前に書いたものが残る)
   tools/pico.py log            ログだけを見る
   tools/pico.py uf2 -o F       書き込まずに UF2 を作る
@@ -15,12 +16,14 @@ import argparse
 import glob
 import os
 import pathlib
+import select
 import shutil
 import struct
 import subprocess
 import sys
 import termios
 import time
+import tty
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FIRMWARE = ROOT / "firmware/pico"
@@ -185,7 +188,29 @@ def flash(uf2):
     print("書き込みました")
 
 
+def send_keys(fd):
+    """押したキーを Pico に送る。受け取るのは単体の確認用だけ。もう入力がなければ偽を返す。"""
+    keys = os.read(sys.stdin.fileno(), 64)
+    for key in keys:
+        os.write(fd, bytes([key]))
+        # 1 つずつ届くようにする
+        time.sleep(0.02)
+    return bool(keys)
+
+
 def show_log():
+    """Enter を押さなくてもキーを送れるようにして、ログを出す。"""
+    if not sys.stdin.isatty():
+        return follow_log([])
+    before = termios.tcgetattr(sys.stdin)
+    try:
+        tty.setcbreak(sys.stdin)
+        follow_log([sys.stdin])
+    finally:
+        termios.tcsetattr(sys.stdin, termios.TCSADRAIN, before)
+
+
+def follow_log(keyboard):
     """つながっている間ログを出す。切れたら、またつながるのを待つ。"""
     print("ログを出します (Ctrl+C で終わる)")
     while True:
@@ -208,7 +233,14 @@ def show_log():
             settings[0] = settings[1] = settings[3] = 0
             settings[4] = settings[5] = termios.B115200
             termios.tcsetattr(fd, termios.TCSANOW, settings)
-            while data := os.read(fd, 4096):
+            while True:
+                ready = select.select([fd, *keyboard], [], [])[0]
+                if keyboard and keyboard[0] in ready and not send_keys(fd):
+                    keyboard = []
+                if fd not in ready:
+                    continue
+                if not (data := os.read(fd, 4096)):
+                    break
                 sys.stdout.buffer.write(data.replace(b"\r\n", b"\n"))
                 sys.stdout.buffer.flush()
         except (OSError, termios.error):
@@ -233,7 +265,14 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ["run", "uf2", "where"]:
         command = commands.add_parser(name)
-        command.add_argument("--check", action="store_true", help="確認用プログラム")
+        which = command.add_mutually_exclusive_group()
+        which.add_argument(
+            "--check", dest="program", action="store_const", const="check", help="確認用プログラム"
+        )
+        which.add_argument(
+            "--solo", dest="program", action="store_const", const="solo", help="Pico 2 W 単体の確認用"
+        )
+        command.set_defaults(program="umbra")
         command.add_argument("--elf", type=pathlib.Path, help="ビルドせずに、これを使う")
         if name == "where":
             command.add_argument("address")
@@ -248,7 +287,7 @@ def main():
 
     if args.command == "log":
         return show_log()
-    elf = args.elf or build("check" if args.check else "umbra")
+    elf = args.elf or build(args.program)
     if args.command == "where":
         return where(elf, args.address)
     uf2 = make_uf2(elf, args.dict)
