@@ -2,7 +2,7 @@
 //!
 //! 変換や SD の読み書きで主な処理がふさがっていても動くよう、割り込みの中で動かす。
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use embassy_executor::InterruptExecutor;
 use embassy_futures::join::join3;
@@ -28,6 +28,7 @@ bind_interrupts!(struct Irqs {
 });
 
 static EXECUTOR: InterruptExecutor = InterruptExecutor::new();
+static KEY: AtomicU8 = AtomicU8::new(0);
 static REQUEST: AtomicBool = AtomicBool::new(false);
 /// 主な処理が頼みを受け取るまで待つ長さ。
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -48,6 +49,11 @@ pub fn start(usb: Peri<'static, USB>) {
 /// 真なら、保存してから [`crate::board::enter_bootsel`] を呼ぶ。保存できなければ、入らずに続けてよい。
 pub fn take_request() -> bool {
     REQUEST.swap(false, Ordering::Relaxed)
+}
+
+/// PC で最後に押されたキー。1 回だけ返す。
+pub fn take_key() -> Option<u8> {
+    Some(KEY.swap(0, Ordering::Relaxed)).filter(|&key| key != 0)
 }
 
 #[embassy_executor::task]
@@ -110,12 +116,17 @@ async fn run(usb: Peri<'static, USB>) {
         }
     };
     // 読まないと PC の側が詰まる
-    let discard = async {
+    let keys = async {
         let mut packet = [0; PACKET];
         loop {
             receiver.wait_connection().await;
-            while receiver.read_packet(&mut packet).await.is_ok() {}
+            while let Ok(len) = receiver.read_packet(&mut packet).await {
+                // 人が押したキーは 1 バイトずつ届く。つないだときに PC がモデムかどうかを調べて送る文字列は捨てる
+                if len == 1 {
+                    KEY.store(packet[0], Ordering::Relaxed);
+                }
+            }
         }
     };
-    join3(device.run(), logs, discard).await;
+    join3(device.run(), logs, keys).await;
 }

@@ -68,6 +68,7 @@ impl Radio {
     }
 
     async fn sync(&mut self, port: &Port) -> Result<(), Failure> {
+        let start = Instant::now();
         let mut pio = Pio::new(self.pio.reborrow(), Irqs);
         let spi = PioSpi::new(
             &mut pio.common,
@@ -96,6 +97,7 @@ impl Radio {
             with_timeout(START_TIMEOUT, control.init(CYW43_43439A0_CLM))
                 .await
                 .map_err(|_| Failure::Radio)?;
+            log!("無線チップが起動しました ({}ms)", start.elapsed().as_millis());
             umbra_ble::run(Chip(bluetooth), own_address(), port).await
         };
         match select(runner.run(), work).await {
@@ -103,6 +105,11 @@ impl Radio {
             Either::Second(result) => result,
         }
     }
+}
+
+#[embassy_executor::task]
+pub async fn sync(radio: Radio, port: &'static Port) -> ! {
+    radio.serve(port).await
 }
 
 /// この機器が使い続けるアドレス。RP2350 の番号は 1 つずつ違う。

@@ -16,6 +16,7 @@ umbra-ble = { path = "../ble" }
 umbra-draw = { path = "../../crates/umbra-draw" }
 umbra-ed = { path = "../../crates/umbra-ed" }
 umbra-fat = { path = "../../crates/umbra-fat" }
+umbra-files = { path = "../../crates/umbra-files" }
 umbra-hal = { path = "../../crates/umbra-hal" }
 umbra-ime = { path = "../../crates/umbra-ime" }
 umbra-picocalc = { path = "../../crates/umbra-picocalc" }

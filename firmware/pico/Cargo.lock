@@ -2014,6 +2014,7 @@ dependencies = [
  "umbra-draw",
  "umbra-ed",
  "umbra-fat",
+ "umbra-files",
  "umbra-hal",
  "umbra-ime",
  "umbra-picocalc",

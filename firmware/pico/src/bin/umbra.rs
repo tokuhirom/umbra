@@ -15,16 +15,13 @@ use static_cell::StaticCell;
 use umbra_app::{Desk, Meters};
 use umbra_ble::Port;
 use umbra_hal::{Clock, Key, Keyboard, Storage, Time};
-use umbra_ime::image::{HEADER_LEN, ImageDictionary, total_len};
-use umbra_ime::{Converter, LatticeConverter, mock::MockDictionary};
+use umbra_ime::Converter;
 use umbra_pico::board::{self, Alive, Board, PicoBattery, PicoKeyboard};
 use umbra_pico::card::{Card, Error, later};
 use umbra_pico::panel::Painter;
-use umbra_pico::radio::Radio;
-use umbra_pico::{VERSION, log, stats, usb};
+use umbra_pico::{VERSION, dictionary, log, radio, stats, usb};
 use umbra_picocalc::stats::Kind;
 
-const OPEN_MARGIN: i32 = 300;
 const CRASH_PATH: &str = ".umbra/crash.txt";
 const MEASURED_PATH: &str = ".umbra/measured.txt";
 
@@ -41,30 +38,11 @@ impl Clock for SyncedClock {
     }
 }
 
-/// Flash に書き込んである変換辞書。
-fn dictionary() -> Option<ImageDictionary<'static, &'static [u8]>> {
-    unsafe extern "C" {
-        static _dict_start: u8;
-        static _dict_len: u8;
-    }
-    // SAFETY: 辞書の領域は Flash の中にあり、動いている間は書き換えない
-    let area = unsafe {
-        core::slice::from_raw_parts(&raw const _dict_start, &raw const _dict_len as usize)
-    };
-    let len = total_len(&area[..HEADER_LEN])?;
-    ImageDictionary::from_bytes(area.get(..len)?)
-}
-
 struct Machine {
     painter: Painter,
     keyboard: PicoKeyboard,
     alive: Alive,
     port: &'static Port,
-}
-
-#[embassy_executor::task]
-async fn sync(radio: Radio, port: &'static Port) -> ! {
-    radio.serve(port).await
 }
 
 /// `Desk` に渡す、起動してからの時間。
@@ -249,14 +227,9 @@ async fn main(spawner: Spawner) {
     }
     machine.wait_for_card(&mut card).await;
 
-    let dictionary = dictionary();
-    let has_dictionary = dictionary.is_some();
-    let converter: Box<dyn Converter> = match dictionary {
-        Some(dict) => Box::new(LatticeConverter::new(dict).with_open_margin(OPEN_MARGIN)),
-        None => Box::new(LatticeConverter::new(MockDictionary)),
-    };
+    let (converter, has_dictionary) = dictionary::converter();
     let mut desk = Desk::resume(card, converter);
-    match sync(radio, port) {
+    match radio::sync(radio, port) {
         Ok(task) => {
             spawner.spawn(task);
             desk.enable_sync();
